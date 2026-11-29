@@ -1,0 +1,115 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-display: var(--font-space-grotesk), system-ui, sans-serif;
+  --font-sans: var(--font-jakarta-sans), system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
+}
+
+:root {
+  --bg-canvas: #f8f8f6;
+  --bg-surface: #ffffff;
+  --bg-muted: #f1f0ec;
+  --bg-subtle: #e7e5df;
+  --ink-primary: #141514;
+  --ink-secondary: #4e4e4a;
+  --ink-muted: #767570;
+  --border: #e3e1da;
+  --border-strong: #c9c6bc;
+  --accent: #0f766e;
+  --accent-hover: #0d625b;
+  --accent-ink: #ffffff;
+  --accent-soft: #e6f4f1;
+  --status-local-bg: #ecf6f3;
+  --status-local-ink: #0f5c54;
+  --status-cloud-bg: #fdf4e7;
+  --status-cloud-ink: #92400e;
+  --status-danger-bg: #fef2f2;
+  --status-danger-ink: #991b1b;
+  --diff-add-bg: #ecfdf5;
+  --diff-add-ink: #166534;
+  --diff-del-bg: #fef2f2;
+  --diff-del-ink: #991b1b;
+  --shadow-subtle: 0 1px 2px rgba(20, 21, 20, 0.04);
+  --shadow-panel: 0 1px 2px rgba(20, 21, 20, 0.04), 0 8px 24px rgba(20, 21, 20, 0.06);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dark {
+  --bg-canvas: #0e1012;
+  --bg-surface: #15181c;
+  --bg-muted: #1c2026;
+  --bg-subtle: #252a32;
+  --ink-primary: #eceee9;
+  --ink-secondary: #a7aca5;
+  --ink-muted: #787d76;
+  --border: #262a31;
+  --border-strong: #373d47;
+  --accent: #2dd4bf;
+  --accent-hover: #5eead4;
+  --accent-ink: #091514;
+  --accent-soft: #132a27;
+  --status-local-bg: #122724;
+  --status-local-ink: #5eead4;
+  --status-cloud-bg: #2a1e0f;
+  --status-cloud-ink: #fbbf24;
+  --status-danger-bg: #2c1517;
+  --status-danger-ink: #fca5a5;
+  --diff-add-bg: #10261d;
+  --diff-add-ink: #86efac;
+  --diff-del-bg: #2b1416;
+  --diff-del-ink: #fca5a5;
+  --shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+html,
+body {
+  overflow-x: clip;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3,
+.font-display {
+  font-family: var(--font-display);
+  font-style: normal;
+  letter-spacing: -0.025em;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Command palette dialog polish */
+[cmdk-root] {
+  width: 100%;
+}
+
+[cmdk-group-heading] {
+  padding: 0.45rem 0.75rem 0.25rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+[cmdk-item][data-selected="true"] {
+  background-color: var(--bg-muted);
+  color: var(--ink-primary);
+}

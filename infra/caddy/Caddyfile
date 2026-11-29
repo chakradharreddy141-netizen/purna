@@ -1,0 +1,16 @@
+# Production Caddy reverse proxy for Purna API + SSE Streaming & Optional Full-Stack Web
+#
+# Set PURNA_API_SITE (for example `api.yourdomain.com`) in infra/.env.prod.
+# Leave PURNA_API_SITE=:8080 only during non-TLS IP/local smoke checks.
+{$PURNA_API_SITE:api.example.com} {
+	encode gzip zstd
+
+	request_body {
+		max_size 520MB
+	}
+
+	reverse_proxy api:8000 {
+		# Keep SSE job progress events streaming immediately without response buffering
+		flush_interval -1
+	}
+}

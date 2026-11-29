@@ -1,0 +1,159 @@
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:-purna_minio_dev}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:-purna_minio_secret_dev}
+    command: ["server", "/data", "--console-address", ":9001"]
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  bucket-init:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      S3_ENDPOINT: http://minio:9000
+      S3_BUCKET: ${S3_BUCKET:-purna-ephemeral}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-purna_minio_dev}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-purna_minio_secret_dev}
+      S3_REGION: ${S3_REGION:-us-east-1}
+    volumes:
+      - ../infra/scripts:/app/scripts:ro
+    command: ["python", "/app/scripts/configure_bucket_ttl.py"]
+    restart: "no"
+
+  api:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    depends_on:
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    environment:
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:3456}
+      STORAGE_MODE: s3
+      DISPATCH_MODE: celery
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      REDIS_URL: redis://redis:6379/2
+      S3_ENDPOINT: http://minio:9000
+      S3_PUBLIC_ENDPOINT: http://localhost:9000
+      S3_BUCKET: ${S3_BUCKET:-purna-ephemeral}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-purna_minio_dev}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-purna_minio_secret_dev}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      SIGNING_SECRET: ${SIGNING_SECRET:-change-me-in-production}
+      OBJECT_TTL_SEC: ${OBJECT_TTL_SEC:-3600}
+
+  worker-docs:
+    build:
+      context: ..
+      dockerfile: workers/docs-books-archives/Dockerfile
+    depends_on:
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      STORAGE_MODE: s3
+      DISPATCH_MODE: celery
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      REDIS_URL: redis://redis:6379/2
+      S3_ENDPOINT: http://minio:9000
+      S3_BUCKET: ${S3_BUCKET:-purna-ephemeral}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-purna_minio_dev}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-purna_minio_secret_dev}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      OBJECT_TTL_SEC: ${OBJECT_TTL_SEC:-3600}
+    command: ["celery", "-A", "docs_worker.tasks:celery_app", "worker", "-Q", "docs_books_archives", "--concurrency=2", "--loglevel=info"]
+    mem_limit: 2g
+
+  worker-media:
+    build:
+      context: ..
+      dockerfile: workers/media-transcode/Dockerfile
+    depends_on:
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      STORAGE_MODE: s3
+      DISPATCH_MODE: celery
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      REDIS_URL: redis://redis:6379/2
+      S3_ENDPOINT: http://minio:9000
+      S3_BUCKET: ${S3_BUCKET:-purna-ephemeral}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-purna_minio_dev}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-purna_minio_secret_dev}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      OBJECT_TTL_SEC: ${OBJECT_TTL_SEC:-3600}
+    command: ["celery", "-A", "media_worker.tasks:celery_app", "worker", "-Q", "media_transcode", "--concurrency=1", "--loglevel=info"]
+    mem_limit: 4g
+
+  janitor:
+    build:
+      context: ..
+      dockerfile: workers/docs-books-archives/Dockerfile
+    depends_on:
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      STORAGE_MODE: s3
+      DISPATCH_MODE: celery
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      REDIS_URL: redis://redis:6379/2
+      S3_ENDPOINT: http://minio:9000
+      S3_BUCKET: ${S3_BUCKET:-purna-ephemeral}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-purna_minio_dev}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-purna_minio_secret_dev}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      OBJECT_TTL_SEC: ${OBJECT_TTL_SEC:-3600}
+    command: ["celery", "-A", "apps.api.src.celery_app:celery_app", "beat", "--loglevel=info"]
+
+  ai-worker:
+    profiles: ["ai"]
+    build:
+      context: ..
+      dockerfile: workers/ai/Dockerfile
+    ports:
+      - "8010:8010"
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+
+volumes:
+  minio_data:

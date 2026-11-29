@@ -1,0 +1,14 @@
+{
+  "name": "@purna/desktop",
+  "version": "0.5.0",
+  "private": true,
+  "description": "Tauri v2 desktop wrapper with native ffmpeg, 7z, LibreOffice, and Pandoc bridge for Purna",
+  "scripts": {
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "tauri:info": "tauri info"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}

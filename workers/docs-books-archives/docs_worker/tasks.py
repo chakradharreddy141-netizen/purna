@@ -1,0 +1,527 @@
+"""Isolated Celery tasks for Office, PDF Pro, E-Books, Archives, and Large Polars Tabular ops."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import fitz  # PyMuPDF
+import polars as pl
+import py7zr
+
+from apps.api.src.celery_app import celery_app
+from workers.shared.sandbox import run_safe_cli, sanitize_filename
+from workers.shared.worker_runtime import run_isolated_worker_job
+
+
+def _stem_safe(path: Path) -> str:
+    stem = path.name
+    if stem.startswith("in_"):
+        parts = stem.split("_", 2)
+        if len(parts) == 3:
+            stem = parts[2]
+    return Path(stem).stem or "document"
+
+
+def _handle_office_to_pdf_pro(
+    in_path: Path, meta: dict[str, str], params: dict[str, Any], out_dir: Path, progress
+) -> dict[str, Any]:
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        raise RuntimeError(
+            "LibreOffice Headless (soffice) is not installed in this environment. "
+            "Run via the worker-docs Docker container for pixel-faithful Office rendering."
+        )
+    progress(35, "Rendering document cleanly via LibreOffice Headless")
+    profile_dir = out_dir.parent / "lo_profile"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    run_safe_cli(
+        [
+            soffice,
+            "--headless",
+            "--norestore",
+            "--nologo",
+            f"-env:UserInstallation={profile_dir.as_uri()}",
+            "--convert-to",
+            "pdf",
+            "--outdir",
+            str(out_dir),
+            str(in_path),
+        ],
+        cwd=out_dir.parent,
+        timeout_sec=180,
+    )
+    rendered = out_dir / f"{in_path.stem}.pdf"
+    if not rendered.is_file():
+        pdfs = list(out_dir.glob("*.pdf"))
+        if not pdfs:
+            raise RuntimeError("LibreOffice completed without generating a PDF.")
+        rendered = pdfs[0]
+
+    doc = fitz.open(str(rendered))
+    pages = len(doc)
+    doc.close()
+    out_name = f"{_stem_safe(in_path)}.pdf"
+    final_path = out_dir / out_name
+    if rendered != final_path:
+        rendered.rename(final_path)
+
+    return {
+        "localPath": final_path,
+        "filename": out_name,
+        "mime": "application/pdf",
+        "previewKind": "pdf",
+        "previewData": {
+            "pageCount": pages,
+            "originalByteSize": int(meta["byteSize"]),
+            "outputByteSize": final_path.stat().st_size,
+            "summaryText": f"LibreOffice Headless converted document into {pages}-page vector PDF.",
+        },
+    }
+
+
+def _handle_pdf_to_office_pro(
+    in_path: Path, meta: dict[str, str], params: dict[str, Any], out_dir: Path, progress
+) -> dict[str, Any]:
+    target = str(params.get("targetFormat", "docx")).lower()
+    if target not in ("docx", "xlsx"):
+        target = "docx"
+
+    progress(35, f"Extracting layout into {target.upper()}")
+    base = _stem_safe(in_path)
+
+    if target == "xlsx":
+        doc = fitz.open(str(in_path))
+        rows: list[dict[str, str]] = []
+        for idx, page in enumerate(doc):
+            tables = page.find_tables() if hasattr(page, "find_tables") else None
+            if tables and getattr(tables, "tables", None):
+                for tbl in tables.tables:
+                    for row in tbl.extract():
+                        rows.append(
+                            {
+                                "page": str(idx + 1),
+                                **{f"col_{c + 1}": str(val or "").strip() for c, val in enumerate(row)},
+                            }
+                        )
+            else:
+                for line_idx, line in enumerate(page.get_text("text").splitlines()):
+                    if line.strip():
+                        rows.append({"page": str(idx + 1), "line": str(line_idx + 1), "text": line.strip()})
+        doc.close()
+        df = pl.DataFrame(rows if rows else [{"page": "1", "text": "(No extractable text/table)"}])
+        out_name = f"{base}.xlsx"
+        out_path = out_dir / out_name
+        try:
+            df.write_excel(out_path)
+        except Exception:
+            out_name = f"{base}.csv"
+            out_path = out_dir / out_name
+            df.write_csv(out_path)
+        preview_rows = df.head(50).to_dicts()
+        return {
+            "localPath": out_path,
+            "filename": out_name,
+            "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            if out_path.suffix == ".xlsx"
+            else "text/csv",
+            "previewKind": "table",
+            "previewData": {
+                "columns": df.columns,
+                "rows": preview_rows,
+                "totalRowCount": df.height,
+                "truncated": df.height > 50,
+                "summaryText": f"Extracted {df.height} row(s) from PDF into {out_name}.",
+            },
+        }
+
+    out_name = f"{base}.docx"
+    out_path = out_dir / out_name
+    try:
+        from pdf2docx import Converter
+
+        cv = Converter(str(in_path))
+        try:
+            cv.convert(str(out_path))
+        finally:
+            cv.close()
+    except ImportError:
+        from docx import Document
+
+        doc_pdf = fitz.open(str(in_path))
+        docx_doc = Document()
+        for page_num, page in enumerate(doc_pdf, start=1):
+            docx_doc.add_heading(f"Page {page_num}", level=2)
+            for para in page.get_text("text").split("\n\n"):
+                clean = " ".join(para.split())
+                if clean:
+                    docx_doc.add_paragraph(clean)
+        doc_pdf.close()
+        docx_doc.save(str(out_path))
+
+    return {
+        "localPath": out_path,
+        "filename": out_name,
+        "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "previewKind": "file",
+        "previewData": {
+            "byteSize": out_path.stat().st_size,
+            "summaryText": f"Converted PDF to editable Word document ({out_name}).",
+        },
+    }
+
+
+def _handle_pdf_security_pro(
+    in_path: Path, meta: dict[str, str], params: dict[str, Any], out_dir: Path, progress
+) -> dict[str, Any]:
+    action = str(params.get("action", "encrypt"))
+    password = str(params.get("password", ""))
+    owner_password = str(params.get("ownerPassword", "") or password)
+    base = _stem_safe(in_path)
+    out_name = f"{base}-{action}.pdf"
+    out_path = out_dir / out_name
+
+    progress(40, f"Running PyMuPDF/qpdf security pass ({action})")
+    doc = fitz.open(str(in_path))
+    try:
+        if action == "unlock":
+            if doc.is_encrypted and not doc.authenticate(password):
+                raise ValueError("Supplied PDF password failed to unlock document.")
+            doc.save(str(out_path), garbage=4, deflate=True, encryption=fitz.PDF_ENCRYPT_NONE)
+            summary = "Unlocked password-protected PDF cleanly."
+        elif action == "optimize":
+            gs = shutil.which("gs") or shutil.which("gswin64c")
+            if gs:
+                doc.close()
+                run_safe_cli(
+                    [
+                        gs,
+                        "-sDEVICE=pdfwrite",
+                        "-dCompatibilityLevel=1.5",
+                        "-dPDFSETTINGS=/ebook",
+                        "-dNOPAUSE",
+                        "-dQUIET",
+                        "-dBATCH",
+                        f"-sOutputFile={out_path}",
+                        str(in_path),
+                    ],
+                    cwd=out_dir.parent,
+                    timeout_sec=180,
+                )
+                doc = fitz.open(str(out_path))
+            else:
+                doc.save(str(out_path), garbage=4, deflate=True, clean=True)
+            summary = f"Optimized PDF structure ({len(doc)} pages)."
+        else:
+            if not password:
+                raise ValueError("Encryption password must not be empty.")
+            perm = (
+                fitz.PDF_PERM_ACCESSIBILITY
+                | fitz.PDF_PERM_PRINT
+                | fitz.PDF_PERM_COPY
+            )
+            doc.save(
+                str(out_path),
+                encryption=fitz.PDF_ENCRYPT_AES_256,
+                user_pw=password,
+                owner_pw=owner_password,
+                permissions=perm,
+                garbage=4,
+                deflate=True,
+            )
+            summary = f"Protected {len(doc)}-page PDF with AES-256 encryption."
+
+        out_pages = len(doc)
+    finally:
+        doc.close()
+
+    return {
+        "localPath": out_path,
+        "filename": out_name,
+        "mime": "application/pdf",
+        "previewKind": "pdf" if action != "encrypt" else "file",
+        "previewData": {
+            "pageCount": out_pages,
+            "byteSize": out_path.stat().st_size,
+            "originalByteSize": int(meta["byteSize"]),
+            "outputByteSize": out_path.stat().st_size,
+            "summaryText": summary,
+        },
+    }
+
+
+def _handle_ebook_convert_calibre(
+    in_path: Path, meta: dict[str, str], params: dict[str, Any], out_dir: Path, progress
+) -> dict[str, Any]:
+    target = str(params.get("targetFormat", "epub")).lower().strip(".")
+    if target not in ("epub", "pdf", "docx", "txt", "html"):
+        target = "epub"
+
+    out_name = f"{_stem_safe(in_path)}.{target}"
+    out_path = out_dir / out_name
+    calibre = shutil.which("ebook-convert")
+    pandoc = shutil.which("pandoc")
+
+    progress(40, f"Converting e-book to .{target}")
+    if calibre:
+        run_safe_cli([calibre, str(in_path), str(out_path)], cwd=out_dir.parent, timeout_sec=240)
+    elif pandoc and target in ("epub", "docx", "html", "txt"):
+        run_safe_cli([pandoc, str(in_path), "-o", str(out_path)], cwd=out_dir.parent, timeout_sec=180)
+    else:
+        raise RuntimeError(
+            "Calibre CLI (ebook-convert) is required for MOBI/AZW3/FB2 conversion. "
+            "Run via the worker-docs Docker container."
+        )
+
+    mime_map = {
+        "epub": "application/epub+zip",
+        "pdf": "application/pdf",
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "txt": "text/plain",
+        "html": "text/html",
+    }
+    return {
+        "localPath": out_path,
+        "filename": out_name,
+        "mime": mime_map.get(target, "application/octet-stream"),
+        "previewKind": "pdf" if target == "pdf" else "file",
+        "previewData": {
+            "byteSize": out_path.stat().st_size,
+            "originalByteSize": int(meta["byteSize"]),
+            "outputByteSize": out_path.stat().st_size,
+            "summaryText": f"Converted e-book into {out_name} via server Calibre pipeline.",
+        },
+    }
+
+
+def _handle_archive_pro_7z(
+    inputs: list[tuple[Path, dict[str, str]]], params: dict[str, Any], out_dir: Path, progress
+) -> dict[str, Any]:
+    action = str(params.get("action", "create-7z"))
+    password = str(params.get("password", "") or "")
+    seven_z = shutil.which("7z")
+
+    progress(40, f"Processing archive action ({action})")
+    if action == "extract":
+        src_path, meta = inputs[0]
+        extract_dir = out_dir / "extracted"
+        extract_dir.mkdir(parents=True, exist_ok=True)
+        if seven_z:
+            cmd = [seven_z, "x", "-y", f"-o{extract_dir}"]
+            if password:
+                cmd.append(f"-p{password}")
+            else:
+                cmd.append("-p-")
+            cmd.append(str(src_path))
+            run_safe_cli(cmd, cwd=out_dir.parent, timeout_sec=180)
+        elif meta["mime"] == "application/x-7z-compressed" or src_path.suffix.lower() == ".7z":
+            with py7zr.SevenZipFile(src_path, mode="r", password=password or None) as zf:
+                zf.extractall(path=extract_dir)
+        elif zipfile.is_zipfile(src_path):
+            with zipfile.ZipFile(src_path, "r") as zf:
+                zf.extractall(extract_dir)
+        else:
+            raise RuntimeError("7z CLI is required to extract RAR/ISO archives.")
+
+        files = [p for p in extract_dir.rglob("*") if p.is_file()]
+        if not files:
+            raise ValueError("Archive extracted zero files.")
+        out_zip = out_dir / f"{_stem_safe(src_path)}-extracted.zip"
+        entries = []
+        with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+            for fp in files:
+                rel = str(fp.relative_to(extract_dir)).replace("\\", "/")
+                zout.write(fp, rel)
+                entries.append(
+                    {"path": rel, "size": fp.stat().st_size, "compressedSize": fp.stat().st_size, "isDirectory": False}
+                )
+        return {
+            "localPath": out_zip,
+            "filename": out_zip.name,
+            "mime": "application/zip",
+            "previewKind": "archive",
+            "previewData": {
+                "operation": "extract",
+                "totalEntries": len(entries),
+                "totalUncompressedBytes": sum(e["size"] for e in entries),
+                "totalCompressedBytes": out_zip.stat().st_size,
+                "entries": entries[:200],
+            },
+        }
+
+    # create-7z
+    out_name = sanitize_filename(str(params.get("archiveName") or "archive.7z"), "archive.7z")
+    if not out_name.lower().endswith(".7z"):
+        out_name = f"{out_name}.7z"
+    out_7z = out_dir / out_name
+    entries = []
+
+    if seven_z:
+        staged = out_dir / "stage"
+        staged.mkdir(parents=True, exist_ok=True)
+        for idx, (fp, meta) in enumerate(inputs):
+            name = sanitize_filename(meta["filename"], f"file_{idx}.bin")
+            shutil.copyfile(fp, staged / name)
+            entries.append({"path": name, "size": fp.stat().st_size, "compressedSize": 0, "isDirectory": False})
+        cmd = [seven_z, "a", "-t7z", "-mx=5", "-y"]
+        if password:
+            cmd.extend([f"-p{password}", "-mhe=on"])
+        cmd.extend([str(out_7z), "."])
+        run_safe_cli(cmd, cwd=staged, timeout_sec=180)
+    else:
+        with py7zr.SevenZipFile(out_7z, mode="w", password=password or None) as zf:
+            for idx, (fp, meta) in enumerate(inputs):
+                name = sanitize_filename(meta["filename"], f"file_{idx}.bin")
+                zf.write(fp, arcname=name)
+                entries.append({"path": name, "size": fp.stat().st_size, "compressedSize": 0, "isDirectory": False})
+
+    return {
+        "localPath": out_7z,
+        "filename": out_7z.name,
+        "mime": "application/x-7z-compressed",
+        "previewKind": "archive",
+        "previewData": {
+            "operation": "create",
+            "totalEntries": len(entries),
+            "totalUncompressedBytes": sum(e["size"] for e in entries),
+            "totalCompressedBytes": out_7z.stat().st_size,
+            "entries": entries,
+        },
+    }
+
+
+def _handle_tabular_polars_pro(
+    inputs: list[tuple[Path, dict[str, str]]], params: dict[str, Any], out_dir: Path, progress
+) -> dict[str, Any]:
+    target = str(params.get("targetFormat", "parquet")).lower()
+    if target not in ("parquet", "csv", "tsv", "json", "xlsx"):
+        target = "parquet"
+    dedupe = bool(params.get("dedupeRows", False))
+
+    progress(35, f"Scanning {len(inputs)} dataset(s) via Polars lazy engine")
+    frames: list[pl.LazyFrame] = []
+    for path, meta in inputs:
+        mime = meta["mime"]
+        suffix = path.suffix.lower()
+        if mime == "application/vnd.apache.parquet" or suffix == ".parquet":
+            frames.append(pl.scan_parquet(path))
+        elif mime == "text/tab-separated-values" or suffix == ".tsv":
+            frames.append(pl.scan_csv(path, separator="\t", infer_schema_length=2000))
+        elif mime == "application/json" or suffix == ".json":
+            frames.append(pl.read_json(path).lazy())
+        elif suffix in (".xlsx", ".xls"):
+            frames.append(pl.read_excel(path).lazy())
+        else:
+            frames.append(pl.scan_csv(path, infer_schema_length=2000))
+
+    lf = pl.concat(frames, how="diagonal_relaxed") if len(frames) > 1 else frames[0]
+    if dedupe:
+        lf = lf.unique(maintain_order=True)
+
+    df = lf.collect()
+    base = _stem_safe(inputs[0][0])
+    out_name = f"{base}.{target}"
+    out_path = out_dir / out_name
+
+    progress(75, f"Writing {df.height} rows as .{target}")
+    if target == "parquet":
+        df.write_parquet(out_path, compression="snappy")
+        out_mime = "application/vnd.apache.parquet"
+    elif target == "tsv":
+        df.write_csv(out_path, separator="\t")
+        out_mime = "text/tab-separated-values"
+    elif target == "json":
+        df.write_json(out_path)
+        out_mime = "application/json"
+    elif target == "xlsx":
+        df.write_excel(out_path)
+        out_mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    else:
+        df.write_csv(out_path)
+        out_mime = "text/csv"
+
+    preview_rows = [
+        {k: (v if isinstance(v, (str, int, float, bool)) or v is None else str(v)) for k, v in row.items()}
+        for row in df.head(50).to_dicts()
+    ]
+    return {
+        "localPath": out_path,
+        "filename": out_name,
+        "mime": out_mime,
+        "previewKind": "table",
+        "previewData": {
+            "columns": df.columns,
+            "rows": preview_rows,
+            "totalRowCount": df.height,
+            "truncated": df.height > 50,
+            "summaryText": f"Polars processed {df.height} rows x {df.width} cols -> {out_name}.",
+        },
+    }
+
+
+def _dispatch_docs_job(
+    _job_id: str,
+    tool_id: str,
+    inputs: list[tuple[Path, dict[str, str]]],
+    params: dict[str, Any],
+    out_dir: Path,
+    progress,
+) -> dict[str, Any]:
+    if tool_id == "office-to-pdf-pro":
+        return _handle_office_to_pdf_pro(inputs[0][0], inputs[0][1], params, out_dir, progress)
+    if tool_id == "pdf-to-office-pro":
+        return _handle_pdf_to_office_pro(inputs[0][0], inputs[0][1], params, out_dir, progress)
+    if tool_id == "pdf-security-pro":
+        return _handle_pdf_security_pro(inputs[0][0], inputs[0][1], params, out_dir, progress)
+    if tool_id == "ebook-convert-calibre":
+        return _handle_ebook_convert_calibre(inputs[0][0], inputs[0][1], params, out_dir, progress)
+    if tool_id == "archive-pro-7z":
+        return _handle_archive_pro_7z(inputs, params, out_dir, progress)
+    if tool_id == "tabular-polars-pro":
+        return _handle_tabular_polars_pro(inputs, params, out_dir, progress)
+    raise ValueError(f'Unsupported docs_books_archives tool "{tool_id}".')
+
+
+def execute_docs_job(
+    job_id: str,
+    tool_id: str,
+    input_refs: list[dict[str, str]],
+    params: dict[str, Any],
+    public_api_base: str,
+) -> dict[str, Any]:
+    return run_isolated_worker_job(
+        job_id, tool_id, input_refs, params, public_api_base, _dispatch_docs_job
+    )
+
+
+@celery_app.task(name="purna.docs.office_to_pdf_pro")
+def task_office_to_pdf_pro(job_id: str, tool_id: str, input_refs: list[dict[str, str]], params: dict[str, Any], public_api_base: str):
+    return execute_docs_job(job_id, tool_id, input_refs, params, public_api_base)
+
+
+@celery_app.task(name="purna.docs.pdf_to_office_pro")
+def task_pdf_to_office_pro(job_id: str, tool_id: str, input_refs: list[dict[str, str]], params: dict[str, Any], public_api_base: str):
+    return execute_docs_job(job_id, tool_id, input_refs, params, public_api_base)
+
+
+@celery_app.task(name="purna.docs.pdf_security_pro")
+def task_pdf_security_pro(job_id: str, tool_id: str, input_refs: list[dict[str, str]], params: dict[str, Any], public_api_base: str):
+    return execute_docs_job(job_id, tool_id, input_refs, params, public_api_base)
+
+
+@celery_app.task(name="purna.docs.ebook_convert_calibre")
+def task_ebook_convert_calibre(job_id: str, tool_id: str, input_refs: list[dict[str, str]], params: dict[str, Any], public_api_base: str):
+    return execute_docs_job(job_id, tool_id, input_refs, params, public_api_base)
+
+
+@celery_app.task(name="purna.docs.archive_pro_7z")
+def task_archive_pro_7z(job_id: str, tool_id: str, input_refs: list[dict[str, str]], params: dict[str, Any], public_api_base: str):
+    return execute_docs_job(job_id, tool_id, input_refs, params, public_api_base)
+
+
+@celery_app.task(name="purna.docs.tabular_polars_pro")
+def task_tabular_polars_pro(job_id: str, tool_id: str, input_refs: list[dict[str, str]], params: dict[str, Any], public_api_base: str):
+    return execute_docs_job(job_id, tool_id, input_refs, params, public_api_base)

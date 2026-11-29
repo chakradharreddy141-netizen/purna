@@ -1,0 +1,70 @@
+"""Idempotent bucket creation + lifecycle configuration for Cloudflare R2 and MinIO.
+
+Standard S3/R2 lifecycle XML enforces a 1-day minimum object expiration floor,
+so this script sets a 1-day bucket safety net AND aborts stale multipart uploads,
+while the Celery janitor sweeps and permanently deletes all objects older than
+3600 seconds (60 minutes) every 5 minutes.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+
+def configure_bucket() -> None:
+    endpoint = os.getenv("S3_ENDPOINT") or None
+    bucket = os.getenv("S3_BUCKET", "purna-ephemeral")
+    access_key = os.getenv("S3_ACCESS_KEY_ID")
+    secret_key = os.getenv("S3_SECRET_ACCESS_KEY")
+    region = os.getenv("S3_REGION", "auto")
+
+    if not access_key or not secret_key:
+        print("S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY not set; skipping remote bucket config.")
+        sys.exit(0)
+
+    client = boto3.client(
+        "s3",
+        endpoint_url=endpoint,
+        aws_access_key_id=access_key,
+        aws_secret_access_key=secret_key,
+        region_name=region,
+        config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+    )
+
+    try:
+        client.head_bucket(Bucket=bucket)
+    except ClientError:
+        create_kwargs: dict[str, object] = {"Bucket": bucket}
+        if region not in ("us-east-1", "auto"):
+            create_kwargs["CreateBucketConfiguration"] = {"LocationConstraint": region}
+        client.create_bucket(**create_kwargs)
+        print(f"Created bucket: {bucket}")
+
+    lifecycle_policy = {
+        "Rules": [
+            {
+                "ID": "purna-ephemeral-1day-safety-and-multipart-cleanup",
+                "Status": "Enabled",
+                "Filter": {"Prefix": ""},
+                "Expiration": {"Days": 1},
+                "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1},
+            }
+        ]
+    }
+    client.put_bucket_lifecycle_configuration(
+        Bucket=bucket,
+        LifecycleConfiguration=lifecycle_policy,
+    )
+    print(
+        f"Configured bucket '{bucket}' lifecycle safety policy (1-day floor + multipart cleanup; "
+        "3600s strict deletion enforced by Purna TTL janitor)."
+    )
+
+
+if __name__ == "__main__":
+    configure_bucket()

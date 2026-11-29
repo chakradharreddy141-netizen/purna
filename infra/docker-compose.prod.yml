@@ -1,0 +1,201 @@
+# Production Docker Compose stack for Purna Cloud Compute, Ephemeral R2/MinIO Storage & Auto-HTTPS
+# Default setup targets Split Cloud: Vercel (@purna/web) + Docker VPS/VM (API, Workers, Redis, R2, Caddy).
+# Optional profiles:
+#   --profile selfhosted-s3  -> Also runs a local MinIO object store instead of external Cloudflare R2
+#   --profile fullstack      -> Also runs Purna Web (`apps/web/Dockerfile`) inside Docker on port 3000
+#   --profile ai             -> Also runs optional GPU AI service (`workers/ai`) on port 8010
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    profiles: ["selfhosted-s3"]
+    image: minio/minio:latest
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:?Set S3_ACCESS_KEY_ID in env}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:?Set S3_SECRET_ACCESS_KEY in env}
+    command: ["server", "/data", "--console-address", ":9001"]
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  bucket-init:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      S3_ENDPOINT: ${S3_ENDPOINT:?Set Cloudflare R2 or MinIO S3_ENDPOINT}
+      S3_BUCKET: ${S3_BUCKET:-purna-ephemeral}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Set S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Set S3_SECRET_ACCESS_KEY}
+      S3_REGION: ${S3_REGION:-auto}
+    volumes:
+      - ../infra/scripts:/app/scripts:ro
+    command: ["python", "/app/scripts/configure_bucket_ttl.py"]
+    restart: "no"
+
+  api:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    expose:
+      - "8000"
+    environment:
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set comma-separated frontend origins}
+      CORS_ORIGIN_REGEX: ${CORS_ORIGIN_REGEX:-}
+      STORAGE_MODE: s3
+      DISPATCH_MODE: celery
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      REDIS_URL: redis://redis:6379/2
+      S3_ENDPOINT: ${S3_ENDPOINT:?Set S3_ENDPOINT}
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-${S3_ENDPOINT}}
+      S3_BUCKET: ${S3_BUCKET:-purna-ephemeral}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Set S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Set S3_SECRET_ACCESS_KEY}
+      S3_REGION: ${S3_REGION:-auto}
+      SIGNING_SECRET: ${SIGNING_SECRET:?Set high-entropy SIGNING_SECRET}
+      OBJECT_TTL_SEC: ${OBJECT_TTL_SEC:-3600}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-500}
+      RATE_LIMIT_PER_MIN: ${RATE_LIMIT_PER_MIN:-120}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/v1/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  worker-docs:
+    build:
+      context: ..
+      dockerfile: workers/docs-books-archives/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      STORAGE_MODE: s3
+      DISPATCH_MODE: celery
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      REDIS_URL: redis://redis:6379/2
+      S3_ENDPOINT: ${S3_ENDPOINT:?Set S3_ENDPOINT}
+      S3_BUCKET: ${S3_BUCKET:-purna-ephemeral}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Set S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Set S3_SECRET_ACCESS_KEY}
+      S3_REGION: ${S3_REGION:-auto}
+      OBJECT_TTL_SEC: ${OBJECT_TTL_SEC:-3600}
+    command: ["celery", "-A", "docs_worker.tasks:celery_app", "worker", "-Q", "docs_books_archives", "--concurrency=2", "--loglevel=info"]
+    mem_limit: 2g
+
+  worker-media:
+    build:
+      context: ..
+      dockerfile: workers/media-transcode/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      STORAGE_MODE: s3
+      DISPATCH_MODE: celery
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      REDIS_URL: redis://redis:6379/2
+      S3_ENDPOINT: ${S3_ENDPOINT:?Set S3_ENDPOINT}
+      S3_BUCKET: ${S3_BUCKET:-purna-ephemeral}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Set S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Set S3_SECRET_ACCESS_KEY}
+      S3_REGION: ${S3_REGION:-auto}
+      OBJECT_TTL_SEC: ${OBJECT_TTL_SEC:-3600}
+    command: ["celery", "-A", "media_worker.tasks:celery_app", "worker", "-Q", "media_transcode", "--concurrency=1", "--loglevel=info"]
+    mem_limit: 4g
+
+  janitor:
+    build:
+      context: ..
+      dockerfile: workers/docs-books-archives/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      STORAGE_MODE: s3
+      DISPATCH_MODE: celery
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      REDIS_URL: redis://redis:6379/2
+      S3_ENDPOINT: ${S3_ENDPOINT:?Set S3_ENDPOINT}
+      S3_BUCKET: ${S3_BUCKET:-purna-ephemeral}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Set S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Set S3_SECRET_ACCESS_KEY}
+      S3_REGION: ${S3_REGION:-auto}
+      OBJECT_TTL_SEC: ${OBJECT_TTL_SEC:-3600}
+    command: ["celery", "-A", "apps.api.src.celery_app:celery_app", "beat", "--loglevel=info"]
+
+  web:
+    profiles: ["fullstack"]
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?Set public HTTPS API URL}
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+
+  ai-worker:
+    profiles: ["ai"]
+    build:
+      context: ..
+      dockerfile: workers/ai/Dockerfile
+    restart: unless-stopped
+    expose:
+      - "8010"
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      PURNA_API_SITE: ${PURNA_API_SITE:?Set PURNA_API_SITE e.g. api.yourdomain.com}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  redis_data:
+  minio_data:
+  caddy_data:
+  caddy_config:

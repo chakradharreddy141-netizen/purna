@@ -1,0 +1,22 @@
+{
+  "name": "@purna/mobile",
+  "version": "0.5.0",
+  "private": true,
+  "description": "Capacitor iOS and Android wrapper for Purna universal file workbench",
+  "scripts": {
+    "cap:sync": "npx cap sync",
+    "cap:open:android": "npx cap open android",
+    "cap:open:ios": "npx cap open ios",
+    "cap:copy": "npx cap copy"
+  },
+  "dependencies": {
+    "@capacitor/core": "^7.2.0",
+    "@capacitor/filesystem": "^7.1.0",
+    "@capacitor/share": "^7.0.1"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^7.2.0",
+    "@capacitor/cli": "^7.2.0",
+    "@capacitor/ios": "^7.2.0"
+  }
+}

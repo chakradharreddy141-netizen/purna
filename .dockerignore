@@ -1,0 +1,13 @@
+node_modules/
+apps/web/.next/
+packages/core/dist/
+**/.venv/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+apps/api/local_storage/
+.git/
+.env
+.env*.local
+*.tsbuildinfo
+CNAME

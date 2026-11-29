@@ -1,0 +1,22 @@
+node_modules/
+.next/
+dist/
+out/
+.env
+.env*.local
+infra/.env.prod
+temporary screenshots/
+apps/web/public/sw.js
+apps/web/public/sw.js.map
+apps/web/public/swe-worker-*.js
+apps/web/public/workers/
+apps/web/public/wasm/
+apps/desktop/src-tauri/target/
+packages/core/*.parquet
+**/*.tsbuildinfo
+**/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+apps/api/local_storage/
+.vercel/

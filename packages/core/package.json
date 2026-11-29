@@ -1,0 +1,104 @@
+{
+  "name": "@purna/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./domains/dev-text": {
+      "types": "./src/domains/dev-text/index.ts",
+      "default": "./src/domains/dev-text/index.ts"
+    },
+    "./domains/pdf": {
+      "types": "./src/domains/pdf/index.ts",
+      "default": "./src/domains/pdf/index.ts"
+    },
+    "./domains/images": {
+      "types": "./src/domains/images/index.ts",
+      "default": "./src/domains/images/index.ts"
+    },
+    "./domains/spreadsheets": {
+      "types": "./src/domains/spreadsheets/index.ts",
+      "default": "./src/domains/spreadsheets/index.ts"
+    },
+    "./domains/docs": {
+      "types": "./src/domains/docs/index.ts",
+      "default": "./src/domains/docs/index.ts"
+    },
+    "./domains/archives": {
+      "types": "./src/domains/archives/index.ts",
+      "default": "./src/domains/archives/index.ts"
+    },
+    "./domains/ebooks": {
+      "types": "./src/domains/ebooks/index.ts",
+      "default": "./src/domains/ebooks/index.ts"
+    },
+    "./domains/fonts": {
+      "types": "./src/domains/fonts/index.ts",
+      "default": "./src/domains/fonts/index.ts"
+    },
+    "./domains/media": {
+      "types": "./src/domains/media/index.ts",
+      "default": "./src/domains/media/index.ts"
+    },
+    "./domains/ai": {
+      "types": "./src/domains/ai/index.ts",
+      "default": "./src/domains/ai/index.ts"
+    }
+  },
+  "imports": {
+    "#duckdb-bridge": {
+      "browser": "./src/domains/spreadsheets/duckdb-browser.ts",
+      "node": "./src/domains/spreadsheets/duckdb-node.ts",
+      "default": "./src/domains/spreadsheets/duckdb-browser.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@duckdb/duckdb-wasm": "^1.33.1-dev57.0",
+    "@ffmpeg/core": "^0.12.10",
+    "@ffmpeg/core-mt": "^0.12.10",
+    "@ffmpeg/ffmpeg": "^0.12.15",
+    "@ffmpeg/util": "^0.12.2",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "comlink": "^4.4.2",
+    "diff": "^9.0.0",
+    "docx": "^9.16.2",
+    "exifr": "^7.1.3",
+    "fast-xml-parser": "^5.12.1",
+    "fflate": "^0.8.3",
+    "js-yaml": "^4.1.1",
+    "jsqr": "^1.4.0",
+    "mammoth": "^1.13.0",
+    "marked": "^18.3.0",
+    "opentype.js": "^2.0.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "postal-mime": "^4.2.1",
+    "pptxgenjs": "^4.0.1",
+    "qrcode": "^1.5.4",
+    "smol-toml": "^1.9.1",
+    "sql-formatter": "^15.10.0",
+    "svgo": "^4.1.0",
+    "tesseract.js": "^7.0.0",
+    "wasm-vips": "^0.0.19",
+    "xlsx": "^0.18.5",
+    "zod": "^4.3.0"
+  },
+  "devDependencies": {
+    "@types/js-yaml": "^4.0.9",
+    "@types/opentype.js": "^1.3.10",
+    "@types/qrcode": "^1.5.6",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.0"
+  }
+}

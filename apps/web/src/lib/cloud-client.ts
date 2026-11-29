@@ -38,6 +38,19 @@ interface CloudEventPayload {
   error?: string | null;
 }
 
+export function isCloudApiConfigured(): boolean {
+  if (typeof window === 'undefined') {
+    return Boolean(process.env.NEXT_PUBLIC_API_URL);
+  }
+  const winOverride = (window as Window & { __PURNA_API_URL__?: string }).__PURNA_API_URL__;
+  const stored = window.localStorage.getItem('purna.apiUrl');
+  if (winOverride || stored || process.env.NEXT_PUBLIC_API_URL) {
+    return true;
+  }
+  const host = window.location.hostname;
+  return host === 'localhost' || host === '127.0.0.1';
+}
+
 export function getCloudApiBase(): string {
   if (typeof window !== 'undefined') {
     const winOverride = (window as Window & { __PURNA_API_URL__?: string }).__PURNA_API_URL__;

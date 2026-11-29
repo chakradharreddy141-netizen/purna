@@ -47,10 +47,8 @@ import {
   usePipeStore,
   type StagedInputItem,
 } from '@/lib/pipe-store';
-import {
-  cancelCloudToolJob,
-  runCloudToolJob,
-} from '@/lib/cloud-client';
+import { cancelCloudToolJob } from '@/lib/cloud-client';
+import { runCloudJobWithFallback } from '@/lib/cloud-fallback';
 import {
   cancelLocalToolJob,
   downloadArtifact,
@@ -118,6 +116,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
   const [durationMs, setDurationMs] = useState<number | null>(null);
   const [forceLocalOverride, setForceLocalOverride] = useState(false);
   const [preferCloudForHybrid, setPreferCloudForHybrid] = useState(false);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [telemetry, setTelemetry] = useState<DeviceTelemetry>({
     isMobile: false,
     deviceMemoryGB: 8,
@@ -328,6 +327,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
     setActiveJobId(jobId);
     setRunning(true);
     setErrorMsg(null);
+    setFallbackNotice(null);
     setProgress({
       jobId,
       stage: 'reading',
@@ -340,7 +340,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
         const controller = new AbortController();
         cloudAbortRef.current = controller;
         remoteJobIdRef.current = null;
-        const result = await runCloudToolJob(
+        const result = await runCloudJobWithFallback(
           {
             jobId,
             toolId: tool.id,
@@ -353,6 +353,9 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
           },
           controller.signal,
         );
+        if (result.fallbackNotice) {
+          setFallbackNotice(result.fallbackNotice);
+        }
         setOutputs(result.outputs);
         setDurationMs(result.durationMs);
         recordCompletedStep(tool.id, tool.name, params);
@@ -901,6 +904,20 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
               }}
             >
               {errorMsg}
+            </div>
+          )}
+
+          {fallbackNotice && (
+            <div
+              data-testid="cloud-fallback-notice"
+              className="rounded-lg border px-4 py-2.5 text-xs"
+              style={{
+                backgroundColor: 'var(--status-local-bg)',
+                color: 'var(--status-local-ink)',
+                borderColor: 'var(--border)',
+              }}
+            >
+              {fallbackNotice}
             </div>
           )}
 

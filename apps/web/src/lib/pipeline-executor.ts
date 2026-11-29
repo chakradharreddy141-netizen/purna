@@ -9,7 +9,7 @@ import {
   type PipelineStepDescriptor,
   type WorkerInputPayload,
 } from '@purna/core';
-import { runCloudToolJob } from '@/lib/cloud-client';
+import { runCloudJobWithFallback } from '@/lib/cloud-fallback';
 import { runLocalToolJob } from '@/lib/worker-client';
 
 export async function executeMultiHopPathInBrowser(options: {
@@ -22,7 +22,7 @@ export async function executeMultiHopPathInBrowser(options: {
     steps: conversionPathToSteps(options.path),
     initialInputs: options.initialInputs,
     runLocal: runLocalToolJob,
-    runCloud: (req, cb) => runCloudToolJob(req, cb, undefined, options.signal),
+    runCloud: (req, cb) => runCloudJobWithFallback(req, cb, undefined, options.signal),
     onProgress: options.onProgress,
     signal: options.signal,
   });
@@ -38,7 +38,7 @@ export async function executeRecipeStepsInBrowser(options: {
     steps: options.steps,
     initialInputs: options.initialInputs,
     runLocal: runLocalToolJob,
-    runCloud: (req, cb) => runCloudToolJob(req, cb, undefined, options.signal),
+    runCloud: (req, cb) => runCloudJobWithFallback(req, cb, undefined, options.signal),
     onProgress: options.onProgress,
     signal: options.signal,
   });

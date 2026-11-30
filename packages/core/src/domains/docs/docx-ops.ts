@@ -1050,13 +1050,36 @@ export const runMarkdownToDocx: LocalToolHandler = async (jobId, inputs, rawPara
     ];
   }
 
-  onProgress?.({ jobId, stage: 'reading', percent: 25, message: 'Lexing Markdown tokens' });
+  onProgress?.({ jobId, stage: 'reading', percent: 25, message: 'Lexing document blocks' });
   const mdText = getInputText(input);
   const fontSizePt = typeof rawParams.fontSizePt === 'number' ? rawParams.fontSizePt : 11;
   const sizeHalfPt = Math.max(16, Math.min(32, Math.round(fontSizePt * 2)));
 
   onProgress?.({ jobId, stage: 'processing', percent: 70, message: 'Building OOXML Word document' });
-  const children = markdownTokensToDocxElements(mdText, sizeHalfPt);
+  const children: Array<Paragraph | Table> =
+    rawParams.sourceKind === 'pdf-layout'
+      ? mdText
+          .replace(/\r\n/g, '\n')
+          .split(/\n{2,}|\n(?=\s*(?:\d{1,3}\.\s|[a-zA-Z]\)\s))/)
+          .map((block) => block.replace(/\s*\n\s*/g, ' ').trim())
+          .filter(Boolean)
+          .map((block) => {
+            const match = /^(\d{1,3}\.\s+|[a-zA-Z]\)\s+)(.*)$/.exec(block);
+            if (match) {
+              return new Paragraph({
+                spacing: { after: 140 },
+                children: [
+                  new TextRun({ text: match[1]!, bold: true, size: sizeHalfPt }),
+                  new TextRun({ text: match[2]!, size: sizeHalfPt }),
+                ],
+              });
+            }
+            return new Paragraph({
+              spacing: { after: 140 },
+              children: [new TextRun({ text: block, size: sizeHalfPt })],
+            });
+          })
+      : markdownTokensToDocxElements(mdText, sizeHalfPt);
   const doc = new Document({
     title: title || undefined,
     sections: [{ children }],

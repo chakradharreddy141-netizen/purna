@@ -141,7 +141,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           style={{ color: 'var(--ink-muted)' }}
         >
           <span>Purna Workbench · Local-first file architecture</span>
-          <span className="font-mono">Zero-Server Suite · Offline-capable PWA</span>
+          <span className="font-mono">Local-First Suite · Optional Hybrid Cloud · Offline PWA</span>
         </div>
       </footer>
     </div>

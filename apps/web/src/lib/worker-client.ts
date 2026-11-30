@@ -51,10 +51,12 @@ async function ensureDomainWorker(
     return existing.remote;
   }
 
-  const workerUrl = DOMAIN_WORKER_URLS[domain];
-  if (!workerUrl) {
+  const workerPath = DOMAIN_WORKER_URLS[domain];
+  if (!workerPath) {
     throw new Error(`No local worker bundle configured for domain "${domain}".`);
   }
+  const rev = process.env.NEXT_PUBLIC_WORKER_REV || 'v2';
+  const workerUrl = `${workerPath}?v=${encodeURIComponent(rev)}`;
 
   onProgress?.({
     jobId,

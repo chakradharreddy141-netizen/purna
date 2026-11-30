@@ -98,7 +98,7 @@ async function runBrowserFallbackForCloudTool(
       jobId: `${request.jobId}-extract`,
       toolId: 'pdf-extract-text',
       inputs: request.inputs,
-      params: { targetFormat: target === 'xlsx' ? 'json' : 'markdown' },
+      params: { targetFormat: target === 'xlsx' ? 'json' : 'text' },
     });
 
     if (target === 'xlsx') {
@@ -126,12 +126,12 @@ async function runBrowserFallbackForCloudTool(
     }
 
     notify(70, 'Packaging editable Word (.docx) locally...');
-    const mdInput = asNextInput(extracted, input.name.replace(/\.pdf$/i, '.md'));
+    const txtInput = asNextInput(extracted, input.name.replace(/\.pdf$/i, '.txt'));
     const docxRes = await runLocalToolJob('docs', {
       jobId: `${request.jobId}-docx`,
       toolId: 'markdown-to-docx',
-      inputs: [mdInput],
-      params: { title: input.name.replace(/\.[^.]+$/, ''), fontSizePt: 11 },
+      inputs: [txtInput],
+      params: { title: input.name.replace(/\.[^.]+$/, ''), fontSizePt: 11, sourceKind: 'pdf-layout' },
     });
     return {
       ...docxRes,

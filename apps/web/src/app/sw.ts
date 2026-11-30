@@ -1,6 +1,6 @@
 import { defaultCache } from '@serwist/turbopack/worker';
 import type { PrecacheEntry, RuntimeCaching, SerwistGlobalConfig } from 'serwist';
-import { CacheFirst, ExpirationPlugin, Serwist } from 'serwist';
+import { CacheFirst, ExpirationPlugin, NetworkFirst, Serwist } from 'serwist';
 
 declare global {
   interface WorkerGlobalScope extends SerwistGlobalConfig {
@@ -10,16 +10,30 @@ declare global {
 
 declare const self: ServiceWorkerGlobalScope;
 
-const wasmAndWorkerCache: RuntimeCaching[] =
+const engineRuntimeCaching: RuntimeCaching[] =
   process.env.NODE_ENV !== 'production'
     ? []
     : [
         {
           matcher: ({ url: { pathname }, sameOrigin }) =>
-            sameOrigin &&
-            (pathname.startsWith('/wasm/') || pathname.startsWith('/workers/')),
+            sameOrigin && pathname.startsWith('/workers/'),
+          handler: new NetworkFirst({
+            cacheName: 'purna-workers-v2',
+            networkTimeoutSeconds: 4,
+            plugins: [
+              new ExpirationPlugin({
+                maxEntries: 32,
+                maxAgeSeconds: 7 * 24 * 60 * 60,
+                maxAgeFrom: 'last-used',
+              }),
+            ],
+          }),
+        },
+        {
+          matcher: ({ url: { pathname }, sameOrigin }) =>
+            sameOrigin && pathname.startsWith('/wasm/'),
           handler: new CacheFirst({
-            cacheName: 'purna-wasm-engines',
+            cacheName: 'purna-wasm-v2',
             plugins: [
               new ExpirationPlugin({
                 maxEntries: 64,
@@ -36,7 +50,7 @@ const serwist = new Serwist({
   skipWaiting: true,
   clientsClaim: true,
   navigationPreload: true,
-  runtimeCaching: [...wasmAndWorkerCache, ...defaultCache],
+  runtimeCaching: [...engineRuntimeCaching, ...defaultCache],
   fallbacks: {
     entries: [
       {
@@ -47,6 +61,11 @@ const serwist = new Serwist({
       },
     ],
   },
+});
+
+// Purge legacy CacheFirst worker store so deployed worker bugfixes activate immediately
+self.addEventListener('activate', (event) => {
+  event.waitUntil(caches.delete('purna-wasm-engines'));
 });
 
 serwist.addEventListeners();

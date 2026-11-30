@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "bin": {
+    "purna": "./dist/cli.mjs"
+  },
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
@@ -59,7 +62,8 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && esbuild src/cli.ts --bundle --platform=node --format=esm --packages=external --conditions=node --outfile=dist/cli.mjs && esbuild src/bench.ts --bundle --platform=node --format=esm --packages=external --conditions=node --outfile=dist/bench.mjs",
+    "bench": "node ./dist/bench.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

@@ -1,10 +1,12 @@
 # Purna (पूर्ण)
 
-**A local-first, privacy-preserving universal file workbench built for zero-setup browser execution, multi-hop format conversion graphs, offline PWA reliability, and optional hybrid cloud compute.**
+[![Purna CI](https://github.com/chakradharreddy141-netizen/purna/actions/workflows/ci.yml/badge.svg)](https://github.com/chakradharreddy141-netizen/purna/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-teal.svg)](LICENSE) [![Security Policy](https://img.shields.io/badge/Security-Hardened-blue.svg)](SECURITY.md)
+
+**A local-first, privacy-preserving universal file workbench built for zero-setup browser execution, multi-hop format conversion graphs, offline PWA reliability, headless Node CLI pipelines, and optional hybrid cloud compute.**
 
 Live Web Workbench: https://purna-phi.vercel.app
 
-Purna replaces single-purpose upload-first file utilities with one unified workspace capable of executing **90 tools across 11 domains**. Every dropped file is identified via header magic-byte inspection rather than trusting file extensions, then automatically routed to either lazy-loaded WebAssembly and Web Worker engines on your device or an optional Docker cloud queue for heavyweight system conversions such as LibreOffice, Calibre, Ghostscript, 7-Zip, and native FFmpeg. Zero API keys are required to run client tools, multi-hop graph pipelines, or local IndexedDB workflow automation.
+Purna replaces single-purpose upload-first file utilities with one unified workspace capable of executing **90 tools across 11 domains**. Every dropped file is identified via header magic-byte inspection rather than trusting file extensions, then automatically routed to either lazy-loaded WebAssembly and Web Worker engines on your device or an optional hardened Docker cloud queue for heavyweight native conversions such as LibreOffice, Calibre, Ghostscript, 7-Zip, and native FFmpeg. Zero API keys are required to run client tools, multi-hop graph pipelines, or local IndexedDB workflow automation.
 
 ```mermaid
 flowchart LR
@@ -19,13 +21,25 @@ flowchart LR
 
 ## Core Architecture & Engineering Highlights
 
-At the center of the monorepo, `packages/core` houses the tool registry, binary signature sniffer, weighted shortest-hop router (`ConversionGraph`), edge parameter registry, Zod workflow recipe schemas, and sequential step executor (`executeWorkflowSteps`). Output bytes from any step pass cleanly in memory or through Origin Private File System (OPFS) scratch directories into downstream tools via `<ChainingBar />`, and multi-step chains can be exported as portable JSON recipes or replayed in batch mode on `/workflows`.
+At the center of the monorepo, `packages/core` houses the tool registry with honest `Core` and `Beta` stability tiers, binary signature sniffer, weighted shortest-hop router (`ConversionGraph`), edge parameter registry, Zod workflow recipe schemas, sequential step executor (`executeWorkflowSteps`), and a bundled headless CLI (`purna`). Output bytes from any step pass cleanly in memory or through Origin Private File System (OPFS) scratch directories into downstream tools via `<ChainingBar />`, and multi-step chains can be exported as portable JSON recipes or replayed in batch mode on `/workflows` or from a terminal. Architectural rationales are documented in [ADR 001](docs/adr/001-dijkstra-conversion-graph.md), [ADR 002](docs/adr/002-coop-coep-worker-isolation.md), and [ADR 003](docs/adr/003-dual-layer-ephemeral-ttl.md).
 
-To unlock multithreaded WebAssembly tools including `@ffmpeg/ffmpeg` (`SharedArrayBuffer`) across modern desktop and mobile browsers, `apps/web` serves strict Cross-Origin Isolation headers (`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`) paired with `Cross-Origin-Resource-Policy: same-origin` on `/wasm/` and `/workers/`. Offline precaching and installable PWA behavior run through `@serwist/turbopack`, while initial JS payload transfers on `/` stay lean by compiling all heavy worker runtimes (`pdf-engine`, `images-engine`, `spreadsheets-engine`, `docs-engine`, `archives-engine`, `ebooks-engine`, `fonts-engine`, `media-engine`, `ai-engine`, and `local-engine`) as lazily loaded Web Workers.
+To unlock multithreaded WebAssembly tools including `@ffmpeg/ffmpeg` (`SharedArrayBuffer`) across desktop and mobile browsers, `apps/web` serves strict Cross-Origin Isolation headers (`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`) paired with `Cross-Origin-Resource-Policy: same-origin` on `/wasm/` and `/workers/`. Offline precaching runs through `@serwist/turbopack` with network-first revisioned worker fetching so users always receive bugfixes on `/workers/*` immediately without clearing browser storage, while initial JS payloads on `/` stay lean through lazy domain worker loading.
 
-For operations that exceed browser memory or require full OS binaries, `apps/api` orchestrates presigned direct-to-object-store uploads and Server-Sent Events (SSE) progress updates into memory-capped Celery containers under `workers/`. Standard S3 and Cloudflare R2 lifecycle policies enforce a 24-hour (`1` day) minimum expiration window at the bucket rule layer, so `infra/scripts/configure_bucket_ttl.py` provisions that 1-day lifecycle backstop plus incomplete multipart cleanup while the `janitor` Celery Beat schedule sweeps S3/R2 and temporary disk buffers every `5` minutes to permanently delete objects older than `OBJECT_TTL_SEC` (`3600` seconds).
+For operations exceeding browser memory or requiring native system binaries, `apps/api` orchestrates presigned direct-to-object-store uploads, fail-closed `SIGNING_SECRET` validation in S3 and production modes, privacy-safe structured JSON logs, archive Zip-Slip and zip-bomb bounds checking, a locked-down ImageMagick `policy.xml`, dropped Linux container capabilities with read-only root filesystems, and Server-Sent Events (SSE) progress updates. Standard S3 and Cloudflare R2 lifecycle policies enforce a 24-hour (`1` day) minimum expiration window at the bucket rule layer, so `infra/scripts/configure_bucket_ttl.py` provisions that 1-day lifecycle backstop while the `janitor` Celery Beat schedule sweeps S3/R2 and temporary buffers every `5` minutes to permanently delete objects older than `OBJECT_TTL_SEC` (`3600` seconds). Full threat-model details live in [SECURITY.md](SECURITY.md).
 
-## Capabilities Across 11 Domains
+## Purna vs Traditional Online Converters
+
+| Property | Traditional Upload Converters | Purna Local-First Architecture |
+| :--- | :--- | :--- |
+| **Default Execution** | Uploads every byte to remote servers | Runs WASM and Web Workers in browser memory and OPFS |
+| **Multi-Step Pipelines** | Manual download and re-upload per tool | Dijkstra conversion routing, `<ChainingBar />`, and saved JSON recipes |
+| **Offline & Air-Gapped Use** | Broken without internet connectivity | Installable Serwist PWA plus headless `@purna/core` Node CLI |
+| **Cloud Queue Retention** | Opaque server retention policies | 60-minute Celery Beat janitor sweep backed by 1-day R2/S3 lifecycle |
+| **Container & File Safety** | Shared multi-tenant servers | Magic-byte checks, ZIP bomb bounds, ImageMagick policy, read-only containers |
+
+## Capabilities & Stability Tiers Across 11 Domains
+
+Every tool displays a transparent stability tier badge. **Core (`21` flagship tools)** covers high-frequency utilities hardened across browser workers and regression suites, including `pdf-merge`, `pdf-split`, `pdf-compress`, `pdf-extract-text`, `pdf-to-images`, `image-convert`, `image-resize`, `svg-optimize`, `spreadsheet-convert`, `data-clean-dedupe`, `duckdb-sql`, `archive-inspector`, `archive-create`, `archive-extract`, `data-formatter`, `checksum-verifier`, `ocr-extract`, `docx-convert`, `markdown-to-docx`, `video-compress`, and `audio-convert`. **Beta (`69` specialized tools)** covers niche forensic utilities, experimental native fallbacks, and heavy multi-engine transforms.
 
 | Domain | Sample Capabilities & Formats | Primary Execution |
 | :--- | :--- | :--- |
@@ -39,32 +53,48 @@ For operations that exceed browser memory or require full OS binaries, `apps/api
 | **Subtitles & Local OCR** | SRT, WebVTT, ASS, and LRC subtitle conversion, time-shifting, cleaning, track burn/muxing, offline optical character recognition | Browser (`tesseract.js`) + Optional GPU AI Worker |
 | **Dev, Crypto & Forensics** | JSON/YAML/XML/TOML/INI formatter, SHA-256/512 checksum verifier, text diff, Base64/Base32/Hex codec, JWT decoder, AES-256-GCM encryption, X.509 inspector, SQL formatter, HAR scrubber | Browser Web Crypto & Pure TS Workers |
 
+## Measured Local Core Benchmarks
+
+Measured locally on Node `v25.8.2` (`win32` `x64`) using `npm run bench --workspace=@purna/core` (`packages/core/src/bench.ts`), warming engines once and reporting median latency and process resident set size (`RSS`).
+
+| Workload | Input Size | Output Size | Median Latency | Process RSS |
+| :--- | :--- | :--- | :--- | :--- |
+| `pdf-merge` (`2x10` pages via `pdf-lib`) | `5,569 B` | `4,852 B` | `15.6 ms` | `102.4 MB` |
+| `markdown-to-docx` (`120` sections) | `10,474 B` | `10,411 B` | `20.45 ms` | `126.7 MB` |
+| `spreadsheet-convert` (`2,000`-row CSV to Parquet via DuckDB) | `50,279 B` | `19,022 B` | `161.32 ms` | `415.0 MB` |
+| `checksum-verifier` (`1 MiB` SHA-256, SHA-512, SHA-1) | `1,048,576 B` | `572 B` | `10.5 ms` | `427.9 MB` |
+
 ## Repository Structure
 
 | Path | Responsibility |
 | :--- | :--- |
-| `packages/core` | `90`-tool registry, magic-byte signatures, Dijkstra `ConversionGraph`, parameter serialization, Zod workflow schemas, multi-hop pipeline runner |
-| `apps/web` | Next.js App Router workbench, lazy esbuild Web Workers, `/workflows` visual builder and batch runner, Serwist PWA, standalone Docker & Vercel configs |
-| `apps/api` | FastAPI compute gateway (`/v1/health`, `/v1/files/presign`, `/v1/jobs`, SSE status streams, `/v1/ai/status`, `/v1/ai/document`), rate limiter, HMAC local disk fallback |
-| `workers/docs-books-archives` | Memory-capped Celery worker (`2g` limit) bundling LibreOffice Writer/Calc/Impress, Pandoc, Calibre, Poppler, `qpdf`, Ghostscript, `p7zip-full`, and PyMuPDF |
-| `workers/media-transcode` | Memory-capped Celery worker (`4g` limit) bundling native `ffmpeg`, ImageMagick, `libvips`, and `libheif` |
+| `packages/core` | `90`-tool registry with `Core`/`Beta` tiers, magic-byte signatures, Dijkstra `ConversionGraph`, parameter serialization, Zod workflow schemas, headless Node CLI (`dist/cli.mjs`), and benchmarks (`dist/bench.mjs`) |
+| `apps/web` | Next.js App Router workbench, lazy esbuild Web Workers, `/workflows` visual builder and batch runner, Serwist PWA with network-first workers, standalone Docker & Vercel configs |
+| `apps/api` | FastAPI compute gateway (`/v1/health`, `/v1/files/presign`, `/v1/jobs`, SSE status streams, `/v1/ai/status`, `/v1/ai/document`), fail-closed `SIGNING_SECRET` validation, structured JSON request/job logs, rate limiter, HMAC disk fallback |
+| `workers/docs-books-archives` | Memory-capped Celery worker (`2g` limit) bundling LibreOffice Writer/Calc/Impress, Pandoc, Calibre, Poppler, `qpdf`, Ghostscript, `p7zip-full`, PyMuPDF, and `safe_extract_zip` bomb/traversal protection |
+| `workers/media-transcode` | Memory-capped Celery worker (`4g` limit) bundling native `ffmpeg`, ImageMagick locked down via `policy.xml`, `libvips`, and `libheif` |
 | `workers/ai` | Opt-in GPU AI microservice (`/ai/v1/whisper`, `/ai/v1/ocr`, `/ai/v1/document`) supporting `faster-whisper`, `paddleocr`, Gemini, and OpenAI-compatible endpoints |
-| `infra/` | Local and production Compose definitions (`docker-compose.yml`, `docker-compose.prod.yml`), Caddy TLS reverse proxy (`caddy/Caddyfile`), R2/MinIO TTL initializer, optional Supabase schema |
+| `infra/` | Local and hardened production Compose definitions (`docker-compose.yml`, `docker-compose.prod.yml`), Caddy TLS reverse proxy (`caddy/Caddyfile`), R2/MinIO TTL initializer, optional Supabase schema |
 | `apps/mobile` | Capacitor iOS & Android shell preconfigured for OS Share Sheet file intents (`AndroidManifest.xml`, `Info.plist`) and native sharing |
 | `apps/desktop` | Tauri v2 desktop wrapper exposing shell-free Rust commands (`detect_native_binaries`, `run_native_ffmpeg`, `run_native_7z`, `batch_convert_folder`) |
-| `.github/workflows/ci.yml` | GitHub Actions workflow automating TypeScript, ESLint, Vitest, Next.js production builds, and FastAPI Pytest validation |
+| `docs/adr/` | Architecture Decision Records documenting Dijkstra conversion routing, COOP/COEP worker isolation, and dual-layer ephemeral storage TTL |
+| `.github/` | GitHub Actions CI (`workflows/ci.yml`) and weekly Dependabot security update configuration (`dependabot.yml`) |
 
-## Local Development Quick Start
+## Local Development & Headless CLI
 
-All local browser tools, multi-hop graph execution, and IndexedDB workflows run with zero external infrastructure. Adding the FastAPI process locally in HMAC disk-presign mode also exercises PyMuPDF, Polars, `py7zr`, and local `ffmpeg` without requiring Redis or Docker.
+All local browser tools, multi-hop graph execution, IndexedDB workflows, and Node CLI pipelines run with zero external infrastructure.
 
 ```bash
-# 1. Install JavaScript dependencies and build core package
+# 1. Install JavaScript dependencies and build @purna/core (library, CLI, benchmarks)
 npm install
 npm run build --workspace=@purna/core
 
 # 2. Launch the Next.js workbench (http://localhost:3000)
 npm run dev
+
+# 3. Or run a saved JSON workflow recipe headlessly from the CLI
+node packages/core/dist/cli.mjs list
+node packages/core/dist/cli.mjs run ./recipe.json ./input.csv --out ./purna-out
 ```
 
 For optional cloud-queue execution locally alongside the web server, create a Python virtual environment inside `apps/api` and launch Uvicorn from the repository root with `PYTHONPATH=.` so both `apps.api` and `workers` packages resolve cleanly.
@@ -78,8 +108,8 @@ source .venv/bin/activate
 # .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# From repository root (c:\Users\chakr\Projects\Antigravity\purna on Windows):
-PYTHONPATH=. apps/api/.venv/Scripts/python.exe -m uvicorn apps.api.src.main:app --host 127.0.0.1 --port 8000
+# From repository root:
+PYTHONPATH=. uvicorn apps.api.src.main:app --host 127.0.0.1 --port 8000
 ```
 
 To test the complete Linux container stack locally (`redis`, `minio`, `bucket-init`, `api`, `worker-docs`, `worker-media`, `janitor`, and optional `ai-worker`), run Docker Compose from the repository root.
@@ -92,18 +122,18 @@ docker compose -f infra/docker-compose.yml --profile ai up --build
 
 ## Production Deployment Architecture
 
-The recommended cross-device production topology hosts `@purna/web` on Vercel (`apps/web/vercel.json`) for global edge latency and automatic HTTPS across desktop, mobile PWA, and native shells, paired with `infra/docker-compose.prod.yml` and Caddy Auto-HTTPS (`infra/caddy/Caddyfile`) running the API gateway, Redis, isolated workers, and 60-minute janitor against Cloudflare R2 ephemeral storage. Set Root Directory to `apps/web` in Vercel (which installs workspace dependencies from the monorepo root, builds `@purna/core` cleanly first, and sets strict COOP/COEP/CORP headers on static assets) and point `NEXT_PUBLIC_API_URL` to your HTTPS API domain.
+The recommended cross-device production topology hosts `@purna/web` on Vercel (`apps/web/vercel.json`) for global edge latency and automatic HTTPS across desktop, mobile PWA, and native shells, paired with `infra/docker-compose.prod.yml` and Caddy Auto-HTTPS (`infra/caddy/Caddyfile`) running the API gateway, isolated Redis, read-only capability-dropped workers, and 60-minute janitor against Cloudflare R2 ephemeral storage. Set Root Directory to `apps/web` in Vercel (which installs workspace dependencies from the monorepo root, builds `@purna/core` cleanly first, and sets strict COOP/COEP/CORP headers on static assets) and point `NEXT_PUBLIC_API_URL` to your HTTPS API domain.
 
 ```bash
 # 1. Prepare backend production environment (Cloudflare R2 + Caddy Auto-HTTPS)
 cp infra/.env.prod.example infra/.env.prod
-# Configure PURNA_API_SITE, CORS_ORIGINS, CORS_ORIGIN_REGEX, SIGNING_SECRET, and R2 keys
+# Configure PURNA_API_SITE, CORS_ORIGINS, CORS_ORIGIN_REGEX, 64-char SIGNING_SECRET, and R2 keys
 
-# 2. Launch production API, workers, Redis, janitor, and Caddy reverse proxy
+# 2. Launch hardened production API, workers, Redis, janitor, and Caddy reverse proxy
 docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml up -d --build
 ```
 
-Optional Docker profiles inside `infra/docker-compose.prod.yml` let you adapt the stack to single-server or custom environments cleanly: `--profile fullstack` builds and starts `apps/web/Dockerfile` (`NEXT_STANDALONE=1`), `--profile selfhosted-s3` launches an internal MinIO server when Cloudflare R2 is not used, and `--profile ai` enables `workers/ai`.
+Optional Docker profiles inside `infra/docker-compose.prod.yml` adapt the stack cleanly: `--profile fullstack` builds and starts `apps/web/Dockerfile` (`NEXT_STANDALONE=1`), `--profile selfhosted-s3` launches an internal MinIO server when Cloudflare R2 is not used, and `--profile ai` enables `workers/ai`.
 
 ## Environment Configuration Reference
 
@@ -111,6 +141,7 @@ Copy `.env.example` to `.env` for local hybrid overrides or `infra/.env.prod.exa
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
+| `PURNA_ENV` | unset | Set to `production` to enforce fail-closed startup checks (including mandatory `SIGNING_SECRET`) |
 | `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | Base URL used by `apps/web` for cloud job dispatch and `/v1/ai` status queries |
 | `CORS_ORIGINS` | `http://localhost:3000,http://localhost:3456` | Comma-separated exact origins permitted by FastAPI CORS middleware |
 | `CORS_ORIGIN_REGEX` | empty | Optional regex pattern allowing dynamic preview origins such as `^https://[a-zA-Z0-9-]+\.vercel\.app$` |
@@ -120,7 +151,7 @@ Copy `.env.example` to `.env` for local hybrid overrides or `infra/.env.prod.exa
 | `S3_BUCKET` / `S3_REGION` | `purna-ephemeral` / `us-east-1` | Ephemeral storage bucket name and signing region (use `auto` for Cloudflare R2) |
 | `OBJECT_TTL_SEC` | `3600` | Object retention horizon in seconds enforced by the Celery Beat janitor sweep |
 | `MAX_UPLOAD_MB` / `RATE_LIMIT_PER_MIN` | `500` / `120` | Upload payload cap and sliding-window IP rate limit enforced by `apps/api` |
-| `SIGNING_SECRET` | dev fallback | Cryptographic secret used to sign local presigned upload and download URLs |
+| `SIGNING_SECRET` | dev fallback (local only) | Cryptographic secret (`>= 24` chars required in `production` or `s3` mode) used to sign URLs |
 | `AI_WORKER_URL` | empty | Optional URL to standalone `workers/ai` GPU container for Whisper, PaddleOCR, and LLM tasks |
 | `OPENAI_API_KEY` / `OPENAI_BASE_URL` | empty / OpenAI URL | Optional OpenAI-compatible key and endpoint (works with Ollama, LM Studio, and vLLM) |
 | `GEMINI_API_KEY` | empty | Optional Google Gemini API key for `/v1/ai/document` summarization and schema extraction |
@@ -133,9 +164,9 @@ Under `apps/mobile`, Capacitor configures OS Share Sheet receivers (`ACTION_SEND
 
 Under `apps/desktop`, Tauri v2 wraps Purna with sandboxed Rust commands (`detect_native_binaries`, `run_native_ffmpeg`, `run_native_7z`, and `batch_convert_folder` in `apps/desktop/src-tauri/src/main.rs`) using explicit argument arrays without shell invocation, paired with standalone builds (`npm run build:standalone --workspace=@purna/web`). On a host with Rust (`rustup`) installed, run `npm run tauri:dev --workspace=@purna/desktop` or `npm run tauri:build --workspace=@purna/desktop`.
 
-## Verification & Quality Gates
+## Verification, Contributing & License
 
-All workspace validation suites are mirrored in `.github/workflows/ci.yml` and run cleanly from the repository root.
+All workspace validation suites are mirrored in `.github/workflows/ci.yml` and run cleanly from the repository root. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and [LICENSE](LICENSE) for MIT licensing terms.
 
 ```bash
 npm run build --workspace=@purna/core
@@ -143,8 +174,6 @@ npm run typecheck
 npm run lint
 npm run test
 npm run build --workspace=@purna/web
-# Optional standalone server bundle check:
 npm run build:standalone --workspace=@purna/web
-# FastAPI, security, worker, AI & CORS tests:
 PYTHONPATH=. apps/api/.venv/Scripts/pytest.exe apps/api/tests -v
 ```

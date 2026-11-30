@@ -5,6 +5,7 @@ import {
   defaultRegistry,
   formatMimeLabel,
   resolvePrivacyStatus,
+  resolveToolTier,
   type PipelineProgressUpdate,
   type ToolConfig,
   type ToolDomain,
@@ -46,19 +47,31 @@ function ToolCardInner({
   footerLabel: string;
 }) {
   const privacy = resolvePrivacyStatus(tool);
+  const tier = resolveToolTier(tool);
   return (
     <>
       <div className="min-w-0 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span
-            className="rounded px-1.5 py-0.5 font-mono text-[11px]"
-            style={{
-              backgroundColor: 'var(--bg-muted)',
-              color: 'var(--ink-secondary)',
-            }}
-          >
-            {tool.domain}
-          </span>
+          <div className="flex items-center gap-1.5">
+            <span
+              className="rounded px-1.5 py-0.5 font-mono text-[11px]"
+              style={{
+                backgroundColor: 'var(--bg-muted)',
+                color: 'var(--ink-secondary)',
+              }}
+            >
+              {tool.domain}
+            </span>
+            <span
+              className="rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide"
+              style={{
+                backgroundColor: tier === 'core' ? 'var(--accent-soft)' : 'var(--bg-muted)',
+                color: tier === 'core' ? 'var(--accent)' : 'var(--ink-muted)',
+              }}
+            >
+              {tier}
+            </span>
+          </div>
           <PrivacyBadge status={privacy} compact />
         </div>
         <h3 className="font-display text-base font-semibold" style={{ color: 'var(--ink-primary)' }}>

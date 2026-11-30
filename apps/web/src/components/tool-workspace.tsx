@@ -6,6 +6,7 @@ import {
   detectDeviceTelemetry,
   evaluateLocalGuardrail,
   resolvePrivacyStatus,
+  resolveToolTier,
   type DeviceTelemetry,
   type ToolConfig,
   type WorkerInputPayload,
@@ -456,7 +457,21 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
           </p>
         </div>
 
-        <PrivacyBadge status={privacyStatus} />
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className="rounded border px-2 py-0.5 font-mono text-[11px] font-medium uppercase tracking-wide"
+            style={{
+              backgroundColor:
+                resolveToolTier(tool) === 'core' ? 'var(--accent-soft)' : 'var(--bg-muted)',
+              color: resolveToolTier(tool) === 'core' ? 'var(--accent)' : 'var(--ink-muted)',
+              borderColor: 'var(--border)',
+            }}
+            data-testid="tool-tier-badge"
+          >
+            {resolveToolTier(tool) === 'core' ? 'Core' : 'Beta'}
+          </span>
+          <PrivacyBadge status={privacyStatus} />
+        </div>
       </div>
 
       {/* Main Responsive Workspace Grid */}

@@ -1001,13 +1001,40 @@ export const PHASE2B_TOOL_CONFIGS: ToolConfig[] = [
 export const PHASE3_TOOL_CONFIGS: ToolConfig[] = [...MEDIA_AI_PHASE3_CATALOG];
 export const PHASE4_TOOL_CONFIGS: ToolConfig[] = [...CLOUD_PRO_PHASE4_CATALOG];
 
+export const CORE_TOOL_IDS = new Set<string>([
+  'pdf-merge',
+  'pdf-split',
+  'pdf-compress',
+  'pdf-extract-text',
+  'pdf-to-images',
+  'image-convert',
+  'image-resize',
+  'svg-optimize',
+  'spreadsheet-convert',
+  'data-clean-dedupe',
+  'duckdb-sql',
+  'archive-inspector',
+  'archive-create',
+  'archive-extract',
+  'data-formatter',
+  'checksum-verifier',
+  'ocr-extract',
+  'docx-convert',
+  'markdown-to-docx',
+  'video-compress',
+  'audio-convert',
+]);
+
 export const ALL_BUILTIN_TOOL_CONFIGS: ToolConfig[] = [
   ...PHASE1_TOOL_CONFIGS,
   ...PHASE2_TOOL_CONFIGS,
   ...PHASE2B_TOOL_CONFIGS,
   ...PHASE3_TOOL_CONFIGS,
   ...PHASE4_TOOL_CONFIGS,
-];
+].map((config) => ({
+  ...config,
+  tier: config.tier ?? (CORE_TOOL_IDS.has(config.id) ? 'core' : 'beta'),
+}));
 
 export function createBuiltinRegistry(): PluginRegistry {
   const registry = new PluginRegistry();

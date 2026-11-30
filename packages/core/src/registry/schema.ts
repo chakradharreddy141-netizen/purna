@@ -27,6 +27,9 @@ export const InteractiveModeSchema = z.enum([
 ]);
 export type InteractiveMode = z.infer<typeof InteractiveModeSchema>;
 
+export const ToolTierSchema = z.enum(['core', 'beta']);
+export type ToolTier = z.infer<typeof ToolTierSchema>;
+
 export const ParameterFieldSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('slider'),
@@ -102,6 +105,7 @@ export const ToolConfigSchema = z
       .default({ min: 1, max: 10 }),
     parameterSchema: z.array(ParameterFieldSchema),
     engineTarget: EngineTargetSchema,
+    tier: ToolTierSchema.optional(),
     ctaLabel: z.string().min(1).default('Run tool'),
     cloudFallbackThresholdMB: z.object({
       mobile: z.number().nonnegative(),
@@ -114,6 +118,10 @@ export const ToolConfigSchema = z
   });
 
 export type ToolConfig = z.infer<typeof ToolConfigSchema>;
+
+export function resolveToolTier(config: Pick<ToolConfig, 'tier'>): ToolTier {
+  return config.tier ?? 'beta';
+}
 
 export interface PrivacyStatus {
   mode: 'local' | 'cloud';

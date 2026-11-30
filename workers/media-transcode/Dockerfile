@@ -16,6 +16,12 @@ WORKDIR /app
 COPY workers/media-transcode/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
+COPY workers/media-transcode/policy.xml /tmp/purna-policy.xml
+RUN mkdir -p /etc/ImageMagick-6 /etc/ImageMagick-7 && \
+    cp /tmp/purna-policy.xml /etc/ImageMagick-6/policy.xml && \
+    cp /tmp/purna-policy.xml /etc/ImageMagick-7/policy.xml && \
+    rm -f /tmp/purna-policy.xml
+
 COPY apps/api /app/apps/api
 COPY workers/shared /app/workers/shared
 COPY workers/media-transcode /app/workers/media-transcode

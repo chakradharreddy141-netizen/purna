@@ -77,6 +77,17 @@ def create_job(body: CreateJobRequest, request: Request) -> dict[str, object]:
     store = get_job_store()
     store.create_job(job_id=job_id, tool_id=body.toolId, queue=spec.queue, input_keys=serialized_inputs)
 
+    from ..logging_config import log_event
+
+    log_event(
+        "job.queued",
+        jobId=job_id,
+        toolId=body.toolId,
+        queue=spec.queue,
+        dispatchMode=settings.dispatch_mode,
+        inputCount=len(serialized_inputs),
+    )
+
     if settings.dispatch_mode == "celery":
         celery_app.send_task(
             spec.task_name,
@@ -173,5 +184,9 @@ def cancel_job(job_id: str) -> dict[str, object]:
             storage.delete_object(str(job.output["objectKey"]))
         except Exception:
             pass
+
+    from ..logging_config import log_event
+
+    log_event("job.cancelled", jobId=job_id, toolId=job.tool_id, status="cancelled")
 
     return {"jobId": job_id, "status": "cancelled"}

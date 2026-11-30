@@ -306,10 +306,16 @@ def _handle_archive_pro_7z(
 
     progress(40, f"Processing archive action ({action})")
     if action == "extract":
+        from workers.shared.sandbox import safe_extract_zip, validate_zip_archive
+
         src_path, meta = inputs[0]
         extract_dir = out_dir / "extracted"
         extract_dir.mkdir(parents=True, exist_ok=True)
-        if seven_z:
+        if zipfile.is_zipfile(src_path) and not password:
+            safe_extract_zip(src_path, extract_dir)
+        elif seven_z:
+            if zipfile.is_zipfile(src_path):
+                validate_zip_archive(src_path, extract_dir)
             cmd = [seven_z, "x", "-y", f"-o{extract_dir}"]
             if password:
                 cmd.append(f"-p{password}")
@@ -320,13 +326,10 @@ def _handle_archive_pro_7z(
         elif meta["mime"] == "application/x-7z-compressed" or src_path.suffix.lower() == ".7z":
             with py7zr.SevenZipFile(src_path, mode="r", password=password or None) as zf:
                 zf.extractall(path=extract_dir)
-        elif zipfile.is_zipfile(src_path):
-            with zipfile.ZipFile(src_path, "r") as zf:
-                zf.extractall(extract_dir)
         else:
             raise RuntimeError("7z CLI is required to extract RAR/ISO archives.")
 
-        files = [p for p in extract_dir.rglob("*") if p.is_file()]
+        files = [p for p in extract_dir.rglob("*") if p.is_file() and not p.is_symlink()]
         if not files:
             raise ValueError("Archive extracted zero files.")
         out_zip = out_dir / f"{_stem_safe(src_path)}-extracted.zip"

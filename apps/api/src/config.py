@@ -34,6 +34,15 @@ class Settings:
     rate_limit_per_min: int
 
 
+_DEFAULT_DEV_SIGNING_SECRET = "purna-dev-signing-secret-change-in-prod"
+_INVALID_PROD_SECRETS = {
+    "",
+    _DEFAULT_DEV_SIGNING_SECRET,
+    "replace-with-64-char-random-hex-secret",
+    "changeme",
+}
+
+
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     raw_storage = os.getenv("STORAGE_MODE", "auto").strip().lower()
@@ -52,6 +61,15 @@ def get_settings() -> Settings:
     default_local_dir = Path(__file__).resolve().parents[1] / "local_storage"
     local_dir = Path(os.getenv("LOCAL_STORAGE_DIR", str(default_local_dir)))
 
+    purna_env = os.getenv("PURNA_ENV", "").strip().lower()
+    signing_secret = os.getenv("SIGNING_SECRET", _DEFAULT_DEV_SIGNING_SECRET).strip()
+    if resolved_storage == "s3" or purna_env == "production":
+        if signing_secret in _INVALID_PROD_SECRETS or len(signing_secret) < 24:
+            raise ValueError(
+                "SIGNING_SECRET must be set to a random value of at least 24 characters when "
+                "PURNA_ENV=production or STORAGE_MODE=s3."
+            )
+
     return Settings(
         api_host=os.getenv("API_HOST", "0.0.0.0"),
         api_port=int(os.getenv("API_PORT", "8000")),
@@ -69,7 +87,7 @@ def get_settings() -> Settings:
         celery_broker_url=broker,
         celery_result_backend=os.getenv("CELERY_RESULT_BACKEND") or broker,
         local_storage_dir=local_dir,
-        signing_secret=os.getenv("SIGNING_SECRET", "purna-dev-signing-secret-change-in-prod"),
+        signing_secret=signing_secret,
         presign_put_ttl_sec=int(os.getenv("PRESIGN_PUT_TTL_SEC", "900")),
         presign_get_ttl_sec=int(os.getenv("PRESIGN_GET_TTL_SEC", "1800")),
         object_ttl_sec=int(os.getenv("OBJECT_TTL_SEC", "3600")),

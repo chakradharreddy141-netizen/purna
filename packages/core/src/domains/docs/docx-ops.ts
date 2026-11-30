@@ -6,6 +6,7 @@ import { marked, type Token, type Tokens } from 'marked';
 import {
   Document,
   HeadingLevel,
+  ImageRun,
   Packer,
   PageBreak,
   Paragraph,
@@ -191,22 +192,35 @@ export function markdownTokensToDocxElements(mdText: string, sizeHalfPt: number)
       children.push(
         new Paragraph({
           heading: HEADING_MAP[h.depth] ?? HeadingLevel.HEADING_1,
+          spacing: { before: 160, after: 120 },
           children: inlineTokensToTextRuns(h.tokens, sizeHalfPt),
         }),
       );
     } else if (token.type === 'paragraph') {
       const p = token as Tokens.Paragraph;
-      children.push(new Paragraph({ children: inlineTokensToTextRuns(p.tokens, sizeHalfPt) }));
+      children.push(
+        new Paragraph({
+          spacing: { after: 140 },
+          children: inlineTokensToTextRuns(p.tokens, sizeHalfPt),
+        }),
+      );
     } else if (token.type === 'list') {
       const list = token as Tokens.List;
-      for (const item of list.items) {
+      const startNum = typeof list.start === 'number' ? list.start : 1;
+      list.items.forEach((item, idx) => {
         children.push(
           new Paragraph({
+            spacing: { after: 120 },
             bullet: list.ordered ? undefined : { level: 0 },
-            children: inlineTokensToTextRuns(item.tokens, sizeHalfPt),
+            children: [
+              ...(list.ordered
+                ? [new TextRun({ text: `${startNum + idx}. `, bold: true, size: sizeHalfPt })]
+                : []),
+              ...inlineTokensToTextRuns(item.tokens, sizeHalfPt),
+            ],
           }),
         );
-      }
+      });
     } else if (token.type === 'code') {
       const code = token as Tokens.Code;
       for (const line of code.text.split(/\r?\n/)) {
@@ -955,13 +969,89 @@ export const runMarkdownHtmlPdf: LocalToolHandler = async (jobId, inputs, rawPar
   ];
 };
 
+function readPngDimensions(png: Uint8Array): { width: number; height: number } {
+  if (png.byteLength >= 24 && png[0] === 0x89 && png[1] === 0x50) {
+    const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+    const width = view.getUint32(16, false);
+    const height = view.getUint32(20, false);
+    if (width > 0 && height > 0) return { width, height };
+  }
+  return { width: 1200, height: 1550 };
+}
+
 export const runMarkdownToDocx: LocalToolHandler = async (jobId, inputs, rawParams, onProgress) => {
   const input = inputs[0];
   if (!input) throw new Error('Markdown to DOCX requires a Markdown file or pasted text.');
 
+  const title = typeof rawParams.title === 'string' ? rawParams.title.trim() : '';
+
+  if (rawParams.embedImagesMode === 'visual-pages') {
+    onProgress?.({ jobId, stage: 'processing', percent: 65, message: 'Embedding high-DPI page layouts into Word (.docx)' });
+    const rawBytes = getInputBytes(input);
+    const pageImages: Uint8Array[] = [];
+    if (input.mime === 'application/zip' || input.name.toLowerCase().endsWith('.zip')) {
+      const entries = unzipSync(rawBytes);
+      for (const entryName of Object.keys(entries).sort()) {
+        if (entryName.toLowerCase().endsWith('.png')) {
+          pageImages.push(entries[entryName]!);
+        }
+      }
+    } else {
+      pageImages.push(rawBytes);
+    }
+    if (pageImages.length === 0) {
+      throw new Error('No rendered PDF page images were available to embed in Word.');
+    }
+
+    const children: Paragraph[] = [];
+    pageImages.forEach((png, idx) => {
+      const dims = readPngDimensions(png);
+      const targetWidth = 620;
+      const targetHeight = Math.max(120, Math.round((dims.height / dims.width) * targetWidth));
+      children.push(
+        new Paragraph({
+          children: [
+            new ImageRun({
+              type: 'png',
+              data: png,
+              transformation: { width: targetWidth, height: targetHeight },
+            }),
+            ...(idx < pageImages.length - 1 ? [new PageBreak()] : []),
+          ],
+        }),
+      );
+    });
+
+    const visualDoc = new Document({
+      title: title || undefined,
+      sections: [
+        {
+          properties: {
+            page: { margin: { top: 480, right: 480, bottom: 480, left: 480 } },
+          },
+          children,
+        },
+      ],
+    });
+    const docBytes = new Uint8Array(await Packer.toArrayBuffer(visualDoc));
+    const baseName = input.name.replace(/(?:-page-\d+)?\.(?:png|zip|pdf)$/i, '.docx');
+    return [
+      {
+        id: `${jobId}-docx`,
+        filename: baseName.endsWith('.docx') ? baseName : replaceExtension(input.name, 'docx'),
+        mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        bytes: toArrayBuffer(docBytes),
+        previewKind: 'file',
+        previewData: {
+          byteSize: docBytes.byteLength,
+          summaryText: `Generated layout-preserved .docx (${pageImages.length} high-DPI page(s)) locally.`,
+        },
+      },
+    ];
+  }
+
   onProgress?.({ jobId, stage: 'reading', percent: 25, message: 'Lexing Markdown tokens' });
   const mdText = getInputText(input);
-  const title = typeof rawParams.title === 'string' ? rawParams.title.trim() : '';
   const fontSizePt = typeof rawParams.fontSizePt === 'number' ? rawParams.fontSizePt : 11;
   const sizeHalfPt = Math.max(16, Math.min(32, Math.round(fontSizePt * 2)));
 

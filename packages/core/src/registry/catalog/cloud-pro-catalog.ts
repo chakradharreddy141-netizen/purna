@@ -69,7 +69,8 @@ export const CLOUD_PRO_PHASE4_CATALOG: ToolConfig[] = [
         label: 'Target format',
         defaultValue: 'docx',
         options: [
-          { value: 'docx', label: 'Editable Word (.docx)' },
+          { value: 'docx', label: 'Editable Word - Structured Paragraphs (.docx)' },
+          { value: 'docx-visual', label: 'Exact Visual Layout in Word - Equations & Tables (.docx)' },
           { value: 'xlsx', label: 'Tables to Excel (.xlsx)' },
         ],
       },

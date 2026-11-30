@@ -37,6 +37,29 @@ async function openPdfJs(pdfBytes: Uint8Array) {
   return { loadingTask, doc, OPS: pdfjs.OPS };
 }
 
+interface PdfSpan {
+  str: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  hasEOL: boolean;
+}
+
+function cleanPdfStr(raw: string): string {
+  return raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFD]/g, '');
+}
+
+function shouldInsertSpaceBetween(prevText: string, nextText: string, gap: number, fontHeight: number): boolean {
+  if (!prevText || !nextText) return false;
+  if (/\s$/.test(prevText) || /^\s/.test(nextText)) return false;
+  const lastChar = prevText[prevText.length - 1]!;
+  const firstChar = nextText[0]!;
+  if ('([{\u2018\u201C'.includes(lastChar) && gap < fontHeight * 0.55) return false;
+  if (')]}\u2019\u201D.,;:!?'.includes(firstChar) && gap < fontHeight * 0.45) return false;
+  return gap >= Math.max(1.1, fontHeight * 0.16);
+}
+
 async function extractPageTexts(pdfBytes: Uint8Array): Promise<string[]> {
   const { loadingTask, doc } = await openPdfJs(pdfBytes);
   try {
@@ -44,10 +67,96 @@ async function extractPageTexts(pdfBytes: Uint8Array): Promise<string[]> {
     for (let p = 1; p <= doc.numPages; p += 1) {
       const page = await doc.getPage(p);
       const content = await page.getTextContent();
-      const strings = content.items
-        .map((item) => ('str' in item ? item.str : ''))
-        .filter(Boolean);
-      pages.push(strings.join(' ').replace(/\s+/g, ' ').trim());
+      const spans: PdfSpan[] = [];
+      for (const rawItem of content.items) {
+        if (!('str' in rawItem)) continue;
+        const cleaned = cleanPdfStr(rawItem.str);
+        if (!cleaned && !rawItem.hasEOL) continue;
+        const tr = Array.isArray(rawItem.transform) ? rawItem.transform : [1, 0, 0, 12, 0, 0];
+        const h = Math.max(6, Math.hypot(Number(tr[2]) || 0, Number(tr[3]) || 12));
+        spans.push({
+          str: cleaned,
+          x: Number(tr[4]) || 0,
+          y: Number(tr[5]) || 0,
+          width: Math.max(0, Number(rawItem.width) || 0),
+          height: h,
+          hasEOL: Boolean(rawItem.hasEOL),
+        });
+      }
+
+      if (spans.length === 0) {
+        pages.push('');
+        continue;
+      }
+
+      // Group spans onto horizontal text lines by Y coordinate
+      const lines: Array<{ y: number; xMin: number; height: number; spans: PdfSpan[]; text: string }> = [];
+      const sorted = [...spans].sort((a, b) => b.y - a.y || a.x - b.x);
+      for (const sp of sorted) {
+        const current = lines[lines.length - 1];
+        if (current && Math.abs(sp.y - current.y) <= Math.max(2.5, current.height * 0.48)) {
+          current.spans.push(sp);
+        } else {
+          lines.push({ y: sp.y, xMin: sp.x, height: sp.height, spans: [sp], text: '' });
+        }
+      }
+
+      for (const line of lines) {
+        line.spans.sort((a, b) => a.x - b.x);
+        line.xMin = line.spans[0]?.x ?? 0;
+        let out = '';
+        let prevEndX: number | null = null;
+        for (const sp of line.spans) {
+          const piece = sp.str;
+          if (!piece) continue;
+          if (prevEndX !== null) {
+            const gap = sp.x - prevEndX;
+            if (shouldInsertSpaceBetween(out, piece, gap, line.height)) {
+              out += ' ';
+            }
+          }
+          out += piece;
+          prevEndX = sp.x + sp.width;
+        }
+        line.text = out.replace(/[ \t]+/g, ' ').trim();
+      }
+
+      const nonEmptyLines = lines.filter((l) => l.text.length > 0);
+      if (nonEmptyLines.length === 0) {
+        pages.push('');
+        continue;
+      }
+
+      // Compute baseline median line spacing to detect genuine paragraph breaks
+      const deltas: number[] = [];
+      for (let i = 1; i < nonEmptyLines.length; i += 1) {
+        const dy = nonEmptyLines[i - 1]!.y - nonEmptyLines[i]!.y;
+        if (dy > 2) deltas.push(dy);
+      }
+      deltas.sort((a, b) => a - b);
+      const medianLeading = deltas.length > 0 ? deltas[Math.floor(deltas.length * 0.4)]! : 14;
+      const minX = Math.min(...nonEmptyLines.map((l) => l.xMin));
+
+      const paragraphs: string[] = [];
+      let buf = nonEmptyLines[0]!.text;
+      for (let i = 1; i < nonEmptyLines.length; i += 1) {
+        const prev = nonEmptyLines[i - 1]!;
+        const curr = nonEmptyLines[i]!;
+        const dy = prev.y - curr.y;
+        const startsItem = /^(?:\d{1,3}\.|[a-zA-Z]\)|[-•*]\s)/.test(curr.text);
+        const significantGap = dy > medianLeading * 1.35;
+        const centeredOrIndentedBreak =
+          (curr.xMin - minX > 36 || prev.xMin - minX > 36) && /[.?!:]$/.test(prev.text);
+
+        if (startsItem || significantGap || centeredOrIndentedBreak) {
+          paragraphs.push(buf.trim());
+          buf = curr.text;
+        } else {
+          buf += ` ${curr.text}`;
+        }
+      }
+      if (buf.trim()) paragraphs.push(buf.trim());
+      pages.push(paragraphs.join('\n\n'));
     }
     return pages;
   } finally {
@@ -71,11 +180,17 @@ export const runPdfExtractText: LocalToolHandler = async (jobId, inputs, rawPara
     mime = 'application/json';
     ext = 'json';
   } else if (format === 'markdown') {
-    outText = `${pages.map((text, i) => `## Page ${i + 1}\n\n${text || '_(empty page)_'}`).join('\n\n')}\n`;
+    outText =
+      pages.length === 1
+        ? `${pages[0] || ''}\n`
+        : `${pages.map((text, i) => `## Page ${i + 1}\n\n${text || '_(empty page)_'}`).join('\n\n')}\n`;
     mime = 'text/markdown';
     ext = 'md';
   } else {
-    outText = `${pages.map((text, i) => `--- Page ${i + 1} ---\n${text}`).join('\n\n')}\n`;
+    outText =
+      pages.length === 1
+        ? `${pages[0] || ''}\n`
+        : `${pages.map((text, i) => `--- Page ${i + 1} ---\n${text}`).join('\n\n')}\n`;
     mime = 'text/plain';
     ext = 'txt';
   }

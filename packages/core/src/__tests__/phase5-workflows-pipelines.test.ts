@@ -1,4 +1,7 @@
+import { unzipSync } from 'fflate';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
+import { encodeRgbaPng } from '../tools/binary-helpers';
 import { createArchivesEngineApi } from '../domains/archives';
 import { createDevTextEngineApi } from '../domains/dev-text';
 import { createDocsEngineApi } from '../domains/docs';
@@ -255,5 +258,52 @@ describe('Phase 5 Multi-Hop Graph Runner & Workflow Recipes', () => {
         runLocal,
       }),
     ).rejects.toThrow(/cloud execution/i);
+  });
+
+  it('preserves PDF line/paragraph spacing and builds both structured and visual DOCX cleanly', async () => {
+    const runLocal = createNodeLocalExecutor();
+
+    // Build a PDF with two distinct numbered lines and tight math punctuation
+    const pdfDoc = await PDFDocument.create();
+    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    const page = pdfDoc.addPage([600, 800]);
+    page.drawText('1. Let G be a graph with sequence (d1, d2, dn).', { x: 50, y: 720, size: 12, font });
+    page.drawText('2. Draw a connected graph with order n.', { x: 50, y: 675, size: 12, font });
+    const pdfBytes = await pdfDoc.save();
+
+    const extracted = await runLocal('pdf', {
+      jobId: 'pdf-layout-extract',
+      toolId: 'pdf-extract-text',
+      inputs: [{ id: 'p1', name: 'problems.pdf', mime: 'application/pdf', bytes: toArrayBuffer(pdfBytes) }],
+      params: { targetFormat: 'markdown' },
+    });
+    const mdText = DECODER.decode(extracted.outputs[0]!.bytes!);
+    expect(mdText).toContain('(d1, d2, dn)');
+    expect(mdText).not.toContain('( d 1');
+    expect(mdText).toContain('1. Let G be a graph');
+    expect(mdText).toContain('\n\n2. Draw a connected graph');
+
+    const docxOut = await runLocal('docs', {
+      jobId: 'md-to-docx-layout',
+      toolId: 'markdown-to-docx',
+      inputs: [{ id: 'md', name: 'problems.md', mime: 'text/markdown', bytes: extracted.outputs[0]!.bytes }],
+      params: { title: 'Problems' },
+    });
+    const docxZip = unzipSync(new Uint8Array(docxOut.outputs[0]!.bytes!));
+    const docXml = DECODER.decode(docxZip['word/document.xml']!);
+    expect(docXml).toContain('1. ');
+    expect(docXml).toContain('2. ');
+
+    // Verify visual-pages PNG embedding into DOCX
+    const tinyPng = encodeRgbaPng(new Uint8Array([15, 118, 110, 255, 15, 118, 110, 255, 15, 118, 110, 255, 15, 118, 110, 255]), 2, 2);
+    const visualDocx = await runLocal('docs', {
+      jobId: 'visual-docx',
+      toolId: 'markdown-to-docx',
+      inputs: [{ id: 'png', name: 'page-1.png', mime: 'image/png', bytes: toArrayBuffer(tinyPng) }],
+      params: { title: 'Visual Problems', embedImagesMode: 'visual-pages' },
+    });
+    const visualZip = unzipSync(new Uint8Array(visualDocx.outputs[0]!.bytes!));
+    expect(Object.keys(visualZip).some((k) => k.startsWith('word/media/'))).toBe(true);
+    expect(DECODER.decode(visualZip['word/document.xml']!)).toContain('w:drawing');
   });
 });

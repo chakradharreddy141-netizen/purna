@@ -65,8 +65,35 @@ async function runBrowserFallbackForCloudTool(
     onProgress?.({ jobId: request.jobId, stage: 'processing', percent, message });
 
   if (request.toolId === 'pdf-to-office-pro') {
-    const target = request.params.targetFormat === 'xlsx' ? 'xlsx' : 'docx';
-    notify(25, 'Extracting PDF content locally in browser...');
+    const rawTarget = String(request.params.targetFormat || 'docx');
+    const target = rawTarget === 'xlsx' ? 'xlsx' : rawTarget === 'docx-visual' ? 'docx-visual' : 'docx';
+
+    if (target === 'docx-visual') {
+      notify(30, 'Rendering high-DPI PDF pages locally in browser...');
+      const rendered = await runLocalToolJob('pdf', {
+        jobId: `${request.jobId}-render`,
+        toolId: 'pdf-to-images',
+        inputs: request.inputs,
+        params: { format: 'png', scale: 2, pageRanges: '' },
+      });
+      notify(75, 'Packaging layout-preserved Word (.docx)...');
+      const docxRes = await runLocalToolJob('docs', {
+        jobId: `${request.jobId}-docx-visual`,
+        toolId: 'markdown-to-docx',
+        inputs: [asNextInput(rendered, input.name.replace(/\.pdf$/i, '.png'))],
+        params: {
+          title: input.name.replace(/\.[^.]+$/, ''),
+          embedImagesMode: 'visual-pages',
+        },
+      });
+      return {
+        ...docxRes,
+        usedBrowserFallback: true,
+        fallbackNotice: 'Rendered exact page layouts into Word (.docx) locally in browser.',
+      };
+    }
+
+    notify(25, 'Extracting PDF layout and paragraphs locally in browser...');
     const extracted = await runLocalToolJob('pdf', {
       jobId: `${request.jobId}-extract`,
       toolId: 'pdf-extract-text',
@@ -109,7 +136,7 @@ async function runBrowserFallbackForCloudTool(
     return {
       ...docxRes,
       usedBrowserFallback: true,
-      fallbackNotice: 'Processed locally via browser PDF extractor and DOCX builder (cloud API unconfigured).',
+      fallbackNotice: 'Processed locally via browser PDF layout extractor and DOCX builder (cloud API unconfigured).',
     };
   }
 

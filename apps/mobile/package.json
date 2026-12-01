@@ -10,7 +10,7 @@
     "cap:copy": "npx cap copy"
   },
   "dependencies": {
-    "@capacitor/core": "^7.2.0",
+    "@capacitor/core": "^8.6.3",
     "@capacitor/filesystem": "^7.1.0",
     "@capacitor/share": "^7.0.1"
   },

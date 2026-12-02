@@ -1,6 +1,6 @@
 # Purna (पूर्ण)
 
-[![Purna CI](https://github.com/chakradharreddy141-netizen/purna/actions/workflows/ci.yml/badge.svg)](https://github.com/chakradharreddy141-netizen/purna/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-teal.svg)](LICENSE) [![Security Policy](https://img.shields.io/badge/Security-Hardened-blue.svg)](SECURITY.md)
+[![Purna CI](https://github.com/chakradharreddy141-netizen/purna/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/chakradharreddy141-netizen/purna/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-teal.svg)](LICENSE) [![Security Policy](https://img.shields.io/badge/Security-Hardened-blue.svg)](SECURITY.md)
 
 **A local-first, privacy-preserving universal file workbench built for zero-setup browser execution, multi-hop format conversion graphs, offline PWA reliability, headless Node CLI pipelines, and optional hybrid cloud compute.**
 
@@ -75,8 +75,8 @@ Measured locally on Node `v25.8.2` (`win32` `x64`) using `npm run bench --worksp
 | `workers/media-transcode` | Memory-capped Celery worker (`4g` limit) bundling native `ffmpeg`, ImageMagick locked down via `policy.xml`, `libvips`, and `libheif` |
 | `workers/ai` | Opt-in GPU AI microservice (`/ai/v1/whisper`, `/ai/v1/ocr`, `/ai/v1/document`) supporting `faster-whisper`, `paddleocr`, Gemini, and OpenAI-compatible endpoints |
 | `infra/` | Local and hardened production Compose definitions (`docker-compose.yml`, `docker-compose.prod.yml`), Caddy TLS reverse proxy (`caddy/Caddyfile`), R2/MinIO TTL initializer, optional Supabase schema |
-| `apps/mobile` | Capacitor iOS & Android shell preconfigured for OS Share Sheet file intents (`AndroidManifest.xml`, `Info.plist`) and native sharing |
-| `apps/desktop` | Tauri v2 desktop wrapper exposing shell-free Rust commands (`detect_native_binaries`, `run_native_ffmpeg`, `run_native_7z`, `batch_convert_folder`) |
+| `apps/mobile` | **Experimental Scaffold**: Capacitor Android & iOS manifest intents (`AndroidManifest.xml`, `Info.plist`) and native share bridge (native project folders not yet generated) |
+| `apps/desktop` | **Experimental Scaffold**: Tauri v2 Rust shell exposing `detect_native_binaries`, `run_native_ffmpeg`, `run_native_7z`, and `batch_convert_folder` (`cargo test` verified in CI; static desktop bundle WIP) |
 | `docs/adr/` | Architecture Decision Records documenting Dijkstra conversion routing, COOP/COEP worker isolation, and dual-layer ephemeral storage TTL |
 | `.github/` | GitHub Actions CI (`workflows/ci.yml`) and weekly Dependabot security update configuration (`dependabot.yml`) |
 
@@ -158,11 +158,9 @@ Copy `.env.example` to `.env` for local hybrid overrides or `infra/.env.prod.exa
 | `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` | empty | Optional Supabase credentials for remote recipe backup via `infra/supabase/workflows.sql` |
 | `CAPACITOR_SERVER_URL` | empty | Hosted HTTPS origin URL loaded by Capacitor mobile builds (`apps/mobile`) |
 
-## Mobile & Desktop Native Shells
+## Experimental Mobile & Desktop Scaffolds
 
-Under `apps/mobile`, Capacitor configures OS Share Sheet receivers (`ACTION_SEND`, `ACTION_SEND_MULTIPLE`, `ACTION_VIEW` in `AndroidManifest.xml` and `CFBundleDocumentTypes` in `Info.plist`) along with native share export hooks (`shareOrDownloadArtifact` in `apps/web/src/lib/native-bridge.ts`). Set `CAPACITOR_SERVER_URL` to your HTTPS deployment URL (such as `https://purna-phi.vercel.app`), install dependencies inside `apps/mobile`, and run `npm run cap:sync`, `npm run cap:open:android`, or `npm run cap:open:ios`.
-
-Under `apps/desktop`, Tauri v2 wraps Purna with sandboxed Rust commands (`detect_native_binaries`, `run_native_ffmpeg`, `run_native_7z`, and `batch_convert_folder` in `apps/desktop/src-tauri/src/main.rs`) using explicit argument arrays without shell invocation, paired with standalone builds (`npm run build:standalone --workspace=@purna/web`). On a host with Rust (`rustup`) installed, run `npm run tauri:dev --workspace=@purna/desktop` or `npm run tauri:build --workspace=@purna/desktop`.
+Both `apps/mobile` and `apps/desktop` are early incubator scaffolds rather than packaged app-store releases, while `@purna/web`, `@purna/core`, the CLI, `apps/api`, and Docker workers serve as the production-hardened stack. Under `apps/mobile`, Capacitor manifest files (`AndroidManifest.xml` and `Info.plist`) and outbound native share integration (`shareOrDownloadArtifact` in `apps/web/src/lib/native-bridge.ts`) are wired; full `android/` Gradle and `ios/` Xcode generation (`npx cap add android` / `npx cap add ios` with `CAPACITOR_SERVER_URL`) remains to be initialized before native compilation. Under `apps/desktop`, Tauri v2 defines Rust commands (`detect_native_binaries`, `run_native_ffmpeg`, `run_native_7z`, and `batch_convert_folder` in `apps/desktop/src-tauri/src/main.rs`) verified by `cargo test` in CI, while standalone static WebView asset packaging and UI command invocation remain experimental.
 
 ## Verification, Contributing & License
 
@@ -172,8 +170,10 @@ All workspace validation suites are mirrored in `.github/workflows/ci.yml` and r
 npm run build --workspace=@purna/core
 npm run typecheck
 npm run lint
-npm run test
+npm run test --workspace=@purna/core
+npm run test --workspace=@purna/web
 npm run build --workspace=@purna/web
+npm run test:e2e --workspace=@purna/web
 npm run build:standalone --workspace=@purna/web
 PYTHONPATH=. apps/api/.venv/Scripts/pytest.exe apps/api/tests -v
 ```

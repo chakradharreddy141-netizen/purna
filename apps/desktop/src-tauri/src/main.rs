@@ -58,23 +58,29 @@ fn validate_existing_file(path_str: &str) -> Result<PathBuf, String> {
 }
 
 fn validate_ffmpeg_args(extra_args: &[String]) -> Result<(), String> {
-    let mut expect_value = false;
+    let mut expect_value_for: Option<&str> = None;
     for token in extra_args {
-        if expect_value {
+        if let Some(flag) = expect_value_for {
             if token.trim().is_empty() {
                 return Err("Empty ffmpeg option value is not allowed.".to_string());
             }
-            expect_value = false;
+            if flag == "-vf" || flag == "-af" {
+                let lower = token.to_ascii_lowercase();
+                if lower.contains("movie=") || lower.contains("://") {
+                    return Err("Disallowed external filter source in ffmpeg filter expression.".to_string());
+                }
+            }
+            expect_value_for = None;
             continue;
         }
         if !ALLOWED_FFMPEG_FLAGS.contains(&token.as_str()) {
             return Err(format!("Disallowed ffmpeg flag: {token}"));
         }
         if token != "-vn" && token != "-an" {
-            expect_value = true;
+            expect_value_for = Some(token.as_str());
         }
     }
-    if expect_value {
+    if expect_value_for.is_some() {
         return Err("Dangling ffmpeg flag without value.".to_string());
     }
     Ok(())
@@ -93,7 +99,10 @@ fn run_native_ffmpeg(
     validate_ffmpeg_args(&extra_args)?;
 
     let mut cmd = Command::new("ffmpeg");
-    cmd.arg("-y").arg("-i").arg(&input);
+    cmd.arg("-y")
+        .args(["-protocol_whitelist", "file,pipe"])
+        .arg("-i")
+        .arg(&input);
     for arg in &extra_args {
         cmd.arg(arg);
     }
@@ -196,6 +205,12 @@ mod tests {
     #[test]
     fn rejects_unknown_ffmpeg_flags() {
         let args = vec!["-filter_complex_script".to_string(), "evil.txt".to_string()];
+        assert!(validate_ffmpeg_args(&args).is_err());
+    }
+
+    #[test]
+    fn rejects_amovie_filter_source_injection() {
+        let args = vec!["-af".to_string(), "amovie=/etc/passwd".to_string()];
         assert!(validate_ffmpeg_args(&args).is_err());
     }
 }

@@ -32,6 +32,9 @@ class Settings:
     object_ttl_sec: int
     max_upload_mb: int
     rate_limit_per_min: int
+    require_job_tokens: bool = False
+    trust_proxy_hops: int = 1
+    public_api_url: str | None = None
 
 
 _DEFAULT_DEV_SIGNING_SECRET = "purna-dev-signing-secret-change-in-prod"
@@ -70,6 +73,17 @@ def get_settings() -> Settings:
                 "PURNA_ENV=production or STORAGE_MODE=s3."
             )
 
+    raw_require_tokens = os.getenv("REQUIRE_JOB_TOKENS", "").strip().lower()
+    if raw_require_tokens in ("1", "true", "yes"):
+        require_job_tokens = True
+    elif raw_require_tokens in ("0", "false", "no"):
+        require_job_tokens = False
+    else:
+        require_job_tokens = purna_env == "production"
+
+    trust_proxy_hops = max(0, int(os.getenv("TRUST_PROXY_HOPS", "1")))
+    public_api_url = (os.getenv("PUBLIC_API_URL") or "").strip().rstrip("/") or None
+
     return Settings(
         api_host=os.getenv("API_HOST", "0.0.0.0"),
         api_port=int(os.getenv("API_PORT", "8000")),
@@ -93,4 +107,7 @@ def get_settings() -> Settings:
         object_ttl_sec=int(os.getenv("OBJECT_TTL_SEC", "3600")),
         max_upload_mb=int(os.getenv("MAX_UPLOAD_MB", "500")),
         rate_limit_per_min=int(os.getenv("RATE_LIMIT_PER_MIN", "120")),
+        require_job_tokens=require_job_tokens,
+        trust_proxy_hops=trust_proxy_hops,
+        public_api_url=public_api_url,
     )

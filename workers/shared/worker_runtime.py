@@ -9,7 +9,7 @@ from typing import Any, Callable
 from apps.api.src.job_store import get_job_store
 from apps.api.src.manifest import CLOUD_TOOL_MANIFEST
 from apps.api.src.storage import get_storage
-from workers.shared.sandbox import JobScratchDir, sanitize_filename, validate_magic_mime
+from workers.shared.sandbox import JobScratchDir, sanitize_filename, scrub_sensitive_text, validate_magic_mime
 
 
 def run_isolated_worker_job(
@@ -53,7 +53,8 @@ def run_isolated_worker_job(
                 safe_name = sanitize_filename(ref.get("filename", f"input_{idx}.bin"))
                 dest = scratch_dir / f"in_{idx}_{safe_name}"
                 storage.download_to_path(ref["objectKey"], dest)
-                sample = dest.read_bytes()[:8192]
+                with dest.open("rb") as fh:
+                    sample = fh.read(8192)
                 detected_mime = validate_magic_mime(sample, safe_name, spec.allowed_mimes)
                 local_inputs.append(
                     (
@@ -115,11 +116,16 @@ def run_isolated_worker_job(
             store.publish_update(job_id, status="cancelled", percent=0, message=str(exc), cancelled=True)
             return {"status": "cancelled"}
         except Exception as exc:
+            sensitive_params = [
+                str(params.get(key))
+                for key in ("password", "ownerPassword", "secret", "token", "apiKey")
+                if params.get(key)
+            ]
             store.publish_update(
                 job_id,
                 status="failed",
                 percent=0,
                 message="Cloud execution failed",
-                error=str(exc),
+                error=scrub_sensitive_text(str(exc), sensitive_params),
             )
             raise

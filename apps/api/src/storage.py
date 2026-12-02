@@ -7,6 +7,7 @@ import hmac
 import json
 import shutil
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -48,11 +49,37 @@ class StorageBackend(Protocol):
 
     def object_exists(self, object_key: str) -> bool: ...
 
+    def get_object_size(self, object_key: str) -> int: ...
+
     def sweep_expired_objects(self, ttl_sec: int | None = None) -> int: ...
 
 
 def _hmac_token(secret: str, message: str) -> str:
     return hmac.new(secret.encode("utf-8"), message.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def sign_token(scope: str, subject: str, ttl_sec: int, *, secret: str | None = None) -> str:
+    """Create an HMAC-SHA256 expiring token scoped to a specific operation and subject."""
+    resolved_secret = secret if secret is not None else get_settings().signing_secret
+    exp = int(time.time()) + int(ttl_sec)
+    sig = _hmac_token(resolved_secret, f"tok:{scope}:{subject}:{exp}")
+    return f"{exp}.{sig}"
+
+
+def verify_token(scope: str, subject: str, token: str, *, secret: str | None = None) -> bool:
+    """Verify an HMAC-SHA256 expiring token against its expected scope and subject."""
+    if not token or "." not in token:
+        return False
+    exp_raw, sig = token.split(".", 1)
+    try:
+        exp = int(exp_raw)
+    except ValueError:
+        return False
+    if exp < int(time.time()):
+        return False
+    resolved_secret = secret if secret is not None else get_settings().signing_secret
+    expected = _hmac_token(resolved_secret, f"tok:{scope}:{subject}:{exp}")
+    return hmac.compare_digest(expected, sig)
 
 
 class LocalPresignedStorage:
@@ -71,10 +98,54 @@ class LocalPresignedStorage:
             raise ValueError("Invalid object key escapes storage root.")
         return resolved
 
-    def verify_signature(self, action: str, object_key: str, exp: int, sig: str) -> bool:
-        if exp < int(time.time()):
+    def _write_meta(self, target: Path, mime: str, filename: str, byte_size: int) -> None:
+        Path(f"{target}.meta.json").write_text(
+            json.dumps(
+                {
+                    "createdAt": time.time(),
+                    "mime": mime,
+                    "filename": sanitize_filename(filename),
+                    "byteSize": byte_size,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def verify_put_signature(
+        self,
+        object_key: str,
+        mime: str,
+        filename: str,
+        max_bytes: int,
+        exp: int,
+        sig: str,
+    ) -> bool:
+        if exp < int(time.time()) or max_bytes < 0:
             return False
-        expected = _hmac_token(self.settings.signing_secret, f"{action}:{object_key}:{exp}")
+        expected = _hmac_token(
+            self.settings.signing_secret,
+            f"put:{object_key}:{mime}:{filename}:{max_bytes}:{exp}",
+        )
+        return hmac.compare_digest(expected, sig)
+
+    def verify_signature(
+        self,
+        action: str,
+        object_key: str,
+        exp: int,
+        sig: str,
+        *,
+        mime: str = "",
+        filename: str = "",
+        max_bytes: int | None = None,
+    ) -> bool:
+        if action == "put":
+            if max_bytes is None:
+                return False
+            return self.verify_put_signature(object_key, mime, filename, max_bytes, exp, sig)
+        if action != "get" or exp < int(time.time()):
+            return False
+        expected = _hmac_token(self.settings.signing_secret, f"get:{object_key}:{exp}")
         return hmac.compare_digest(expected, sig)
 
     def create_presigned_upload(
@@ -82,12 +153,21 @@ class LocalPresignedStorage:
     ) -> PresignedUploadTicket:
         safe_name = sanitize_filename(filename, "upload.bin")
         object_key = f"uploads/{file_id}/{safe_name}"
+        effective_mime = mime or "application/octet-stream"
+        gateway_max = self.settings.max_upload_mb * 1024 * 1024
+        if byte_size > gateway_max:
+            raise ValueError(f"Upload exceeds {self.settings.max_upload_mb} MB gateway ceiling.")
+        max_bytes = max(0, byte_size)
         exp = int(time.time()) + self.settings.presign_put_ttl_sec
-        sig = _hmac_token(self.settings.signing_secret, f"put:{object_key}:{exp}")
+        sig = _hmac_token(
+            self.settings.signing_secret,
+            f"put:{object_key}:{effective_mime}:{safe_name}:{max_bytes}:{exp}",
+        )
         base = public_api_base.rstrip("/")
         url = (
             f"{base}/v1/uploads/direct/{file_id}"
-            f"?key={quote(object_key)}&exp={exp}&sig={sig}&mime={quote(mime)}&name={quote(safe_name)}"
+            f"?key={quote(object_key)}&exp={exp}&sig={sig}"
+            f"&mime={quote(effective_mime)}&name={quote(safe_name)}&maxBytes={max_bytes}"
         )
         return PresignedUploadTicket(
             file_id=file_id,
@@ -95,26 +175,27 @@ class LocalPresignedStorage:
             upload_url=url,
             method="PUT",
             expires_in_sec=self.settings.presign_put_ttl_sec,
-            headers={"Content-Type": mime or "application/octet-stream"},
+            headers={"Content-Type": effective_mime},
             storage_mode="local-presign",
         )
+
+    def stage_upload_path(self, object_key: str) -> tuple[Path, Path]:
+        target = self._safe_path(object_key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target.with_name(f".{target.name}.{uuid.uuid4().hex}.part")
+        return target, tmp_path
+
+    def finalize_staged_upload(
+        self, tmp_path: Path, target: Path, total_bytes: int, mime: str, filename: str
+    ) -> None:
+        tmp_path.replace(target)
+        self._write_meta(target, mime, filename, total_bytes)
 
     def write_uploaded_bytes(self, object_key: str, data: bytes, mime: str, filename: str) -> None:
         target = self._safe_path(object_key)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-        meta_path = Path(f"{target}.meta.json")
-        meta_path.write_text(
-            json.dumps(
-                {
-                    "createdAt": time.time(),
-                    "mime": mime,
-                    "filename": sanitize_filename(filename),
-                    "byteSize": len(data),
-                }
-            ),
-            encoding="utf-8",
-        )
+        self._write_meta(target, mime, filename, len(data))
 
     def create_presigned_download(
         self, object_key: str, filename: str, public_api_base: str
@@ -141,6 +222,9 @@ class LocalPresignedStorage:
             raise FileNotFoundError(f"Object not found: {object_key}")
         return target
 
+    def get_object_size(self, object_key: str) -> int:
+        return self.resolve_existing_file(object_key).stat().st_size
+
     def download_to_path(self, object_key: str, dest_path: Path) -> None:
         src = self.resolve_existing_file(object_key)
         dest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -150,17 +234,7 @@ class LocalPresignedStorage:
         target = self._safe_path(object_key)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src_path, target)
-        Path(f"{target}.meta.json").write_text(
-            json.dumps(
-                {
-                    "createdAt": time.time(),
-                    "mime": mime,
-                    "filename": sanitize_filename(filename),
-                    "byteSize": target.stat().st_size,
-                }
-            ),
-            encoding="utf-8",
-        )
+        self._write_meta(target, mime, filename, target.stat().st_size)
 
     def delete_object(self, object_key: str) -> None:
         target = self._safe_path(object_key)
@@ -233,6 +307,9 @@ class S3ObjectStorage:
     def create_presigned_upload(
         self, file_id: str, filename: str, mime: str, byte_size: int, public_api_base: str
     ) -> PresignedUploadTicket:
+        gateway_max = self.settings.max_upload_mb * 1024 * 1024
+        if byte_size > gateway_max:
+            raise ValueError(f"Upload exceeds {self.settings.max_upload_mb} MB gateway ceiling.")
         safe_name = sanitize_filename(filename, "upload.bin")
         object_key = f"uploads/{file_id}/{safe_name}"
         content_type = mime or "application/octet-stream"
@@ -293,6 +370,22 @@ class S3ObjectStorage:
             return True
         except ClientError:
             return False
+
+    def get_object_size(self, object_key: str) -> int:
+        try:
+            head = self.internal_client.head_object(Bucket=self.settings.s3_bucket, Key=object_key)
+        except ClientError as exc:
+            err = exc.response.get("Error", {}) if isinstance(exc.response, dict) else {}
+            meta = exc.response.get("ResponseMetadata", {}) if isinstance(exc.response, dict) else {}
+            code = str(err.get("Code", ""))
+            status = meta.get("HTTPStatusCode")
+            if code in ("404", "NoSuchKey", "NotFound") or status == 404:
+                raise FileNotFoundError(f"Object not found: {object_key}") from exc
+            raise ValueError(f"Unable to inspect object metadata for {object_key}: {code or exc}") from exc
+        content_length = head.get("ContentLength")
+        if content_length is None:
+            raise ValueError(f"Missing ContentLength metadata for {object_key}")
+        return int(content_length)
 
     def sweep_expired_objects(self, ttl_sec: int | None = None) -> int:
         cutoff = time.time() - (ttl_sec if ttl_sec is not None else self.settings.object_ttl_sec)

@@ -12,6 +12,12 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt
 COPY workers/shared /app/workers/shared
 COPY apps/api/src /app/apps/api/src
 
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin appuser \
+    && mkdir -p /app/apps/api/local_storage \
+    && chown -R appuser:appuser /app
+
+USER appuser
+
 EXPOSE 8000
 
-CMD ["uvicorn", "apps.api.src.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "apps.api.src.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*"]

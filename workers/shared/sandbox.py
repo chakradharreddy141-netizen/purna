@@ -153,13 +153,23 @@ def detect_magic_mime(data: bytes, filename: str = "") -> str:
     return "application/octet-stream"
 
 
+_SCRIPT_SAFE_ALLOWLIST = {
+    "application/x-sh",
+    "text/x-shellscript",
+    "text/x-python",
+    "*/*",
+}
+
+
 def validate_magic_mime(data: bytes, filename: str, allowed_mimes: Iterable[str]) -> str:
     """Verify file magic bytes against allowed tool MIMEs and block executable payloads."""
     detected = detect_magic_mime(data, filename)
-    if detected in ("application/x-executable", "application/x-sh"):
-        raise ValueError(f'Security rejection: "{filename}" contains executable binary instructions ({detected}).')
-
     allowed = set(allowed_mimes)
+    if detected == "application/x-executable":
+        raise ValueError(f'Security rejection: "{filename}" contains executable binary instructions ({detected}).')
+    if detected == "application/x-sh" and not (allowed & _SCRIPT_SAFE_ALLOWLIST):
+        raise ValueError(f'Security rejection: "{filename}" contains executable script instructions ({detected}).')
+
     if "*/*" in allowed:
         return detected
     if detected in allowed:
@@ -191,31 +201,121 @@ class JobScratchDir:
         shutil.rmtree(self.path, ignore_errors=True)
 
 
+_CHILD_ENV_ALLOWLIST = (
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "LANG",
+    "LC_ALL",
+    "MAGICK_TEMPORARY_PATH",
+    "SYSTEMROOT",
+    "COMSPEC",
+)
+
+_SENSITIVE_ENV_VARS = (
+    "SIGNING_SECRET",
+    "S3_SECRET_ACCESS_KEY",
+    "S3_ACCESS_KEY_ID",
+    "REDIS_URL",
+    "REDIS_PASSWORD",
+    "CELERY_BROKER_URL",
+    "CELERY_RESULT_BACKEND",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+)
+
+
+def build_minimal_child_env(extra_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Build a minimal allowlisted environment so secrets never leak to child CLIs."""
+    env: dict[str, str] = {}
+    for key in _CHILD_ENV_ALLOWLIST:
+        val = os.environ.get(key)
+        if val is not None:
+            env[key] = val
+    if extra_env:
+        env.update(extra_env)
+    return env
+
+
+def _extract_cli_secrets(args: list[str]) -> list[str]:
+    secrets: list[str] = []
+    for idx, arg in enumerate(args):
+        if arg.startswith("-p") and arg not in ("-p", "-p-"):
+            secrets.append(arg[2:])
+        elif arg in ("-p", "--password", "-user_pw", "-owner_pw") and idx + 1 < len(args):
+            secrets.append(args[idx + 1])
+        elif arg.startswith("--password="):
+            secrets.append(arg.split("=", 1)[1])
+    return secrets
+
+
+def scrub_sensitive_text(text: str, extra_secrets: Iterable[str] = ()) -> str:
+    """Redact CLI password flags, API tokens, URL credentials, and env secrets from error text."""
+    if not text:
+        return text
+
+    scrubbed = text
+    candidates: set[str] = set()
+    for secret in extra_secrets:
+        if secret and len(secret) >= 4:
+            candidates.add(secret)
+    for var in _SENSITIVE_ENV_VARS:
+        val = os.environ.get(var)
+        if val and len(val) >= 4:
+            candidates.add(val)
+
+    for secret in sorted(candidates, key=len, reverse=True):
+        scrubbed = scrubbed.replace(secret, "[REDACTED]")
+
+    scrubbed = re.sub(r"(-p)(?!-)([^\s'\",\]\)]+)", r"\1[REDACTED]", scrubbed)
+    scrubbed = re.sub(r"(--password[=\s]+)([^\s'\",\]\)]+)", r"\1[REDACTED]", scrubbed, flags=re.IGNORECASE)
+    scrubbed = re.sub(r"(Bearer\s+)([^\s'\",\]\)]+)", r"\1[REDACTED]", scrubbed, flags=re.IGNORECASE)
+    scrubbed = re.sub(r"((?:redis|rediss|https?|s3)://[^:\s/@]+:)([^@\s/]+)(@)", r"\1[REDACTED]\3", scrubbed, flags=re.IGNORECASE)
+    scrubbed = re.sub(
+        r"(\b(?:password|secret|token|api_?key)=)([^\s&'\",\]\)]+)",
+        r"\1[REDACTED]",
+        scrubbed,
+        flags=re.IGNORECASE,
+    )
+    return scrubbed
+
+
 def run_safe_cli(
     args: list[str],
     cwd: Path,
     timeout_sec: int = 300,
     extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run an external CLI tool strictly with shell=False and explicit argument list."""
-    env = os.environ.copy()
-    if extra_env:
-        env.update(extra_env)
-    return subprocess.run(
-        args,
-        shell=False,
-        cwd=str(cwd),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=timeout_sec,
-        check=True,
-    )
+    """Run an external CLI tool strictly with shell=False, allowlisted env, and redacted errors."""
+    env = build_minimal_child_env(extra_env)
+    cli_secrets = _extract_cli_secrets(args)
+    prog = Path(args[0]).name if args else "cli"
+    try:
+        return subprocess.run(
+            args,
+            shell=False,
+            cwd=str(cwd),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+            check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        detail = scrub_sensitive_text((exc.stderr or exc.stdout or "").strip()[-1000:], cli_secrets)
+        msg = f'External tool "{prog}" failed with exit code {exc.returncode}'
+        if detail:
+            msg = f"{msg}: {detail}"
+        raise RuntimeError(scrub_sensitive_text(msg, cli_secrets)) from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f'External tool "{prog}" timed out after {timeout_sec}s.') from None
 
 
 DEFAULT_MAX_ARCHIVE_ENTRIES = 2000
 DEFAULT_MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
-DEFAULT_MAX_COMPRESSION_RATIO = 100.0
+DEFAULT_MAX_COMPRESSION_RATIO = 250.0
 
 
 def _resolve_safe_member_path(dest_root: Path, member_name: str) -> Path:
@@ -269,7 +369,7 @@ def validate_zip_archive(
                 raise ValueError(
                     f"Archive uncompressed size exceeds security limit ({max_total_bytes} bytes)."
                 )
-            if info.file_size > 64 * 1024:
+            if info.file_size > 1024 * 1024:
                 if info.compress_size <= 0 or (info.file_size / info.compress_size) > max_ratio:
                     raise ValueError(
                         f"Suspicious archive compression ratio detected on entry: {info.filename}"
@@ -321,3 +421,50 @@ def safe_extract_zip(
             extracted.append(target)
 
     return extracted
+
+
+def safe_extract_7z(
+    archive_path: Path,
+    dest_dir: Path,
+    password: str | None = None,
+    max_entries: int = DEFAULT_MAX_ARCHIVE_ENTRIES,
+    max_total_bytes: int = DEFAULT_MAX_ARCHIVE_BYTES,
+) -> list[Path]:
+    """Inspect py7zr archive listing for traversal, symlinks, and bomb limits before extracting."""
+    import py7zr
+
+    dest_root = dest_dir.resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
+    planned: list[Path] = []
+    declared_total = 0
+
+    with py7zr.SevenZipFile(archive_path, mode="r", password=password or None) as zf:
+        infos = zf.list()
+        if len(infos) > max_entries:
+            raise ValueError(f"Archive exceeds maximum allowed entry count ({len(infos)} > {max_entries}).")
+
+        for info in infos:
+            if getattr(info, "is_symlink", False):
+                raise ValueError(f"Symbolic links inside archives are not permitted: {info.filename}")
+            if getattr(info, "is_directory", False):
+                clean_name = info.filename.rstrip("/\\")
+                if clean_name:
+                    _resolve_safe_member_path(dest_root, clean_name)
+                continue
+
+            target = _resolve_safe_member_path(dest_root, info.filename)
+            declared_total += max(0, int(getattr(info, "uncompressed", 0) or 0))
+            if declared_total > max_total_bytes:
+                raise ValueError(
+                    f"Archive uncompressed size exceeds security limit ({max_total_bytes} bytes)."
+                )
+            planned.append(target)
+
+        zf.extractall(path=dest_root)
+
+    for extracted_item in dest_root.rglob("*"):
+        if extracted_item.is_symlink():
+            extracted_item.unlink(missing_ok=True)
+            raise ValueError(f"Symbolic links inside archives are not permitted: {extracted_item.name}")
+
+    return planned

@@ -12,12 +12,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY workers/ai/requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir -r /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt && rm -f /tmp/requirements.txt
 
 # Note: Install faster-whisper and paddleocr in GPU image builds when deploying AI endpoints:
 # RUN pip install --no-cache-dir faster-whisper paddlepaddle paddleocr
 
 COPY workers/ai /app/workers/ai
+
+RUN groupadd --gid 10001 worker && \
+    useradd --uid 10001 --gid 10001 --home-dir /tmp --shell /usr/sbin/nologin --no-create-home worker && \
+    chmod -R a+rX /app && \
+    chmod 1777 /tmp
+
+USER 10001:10001
 
 EXPOSE 8010
 

@@ -13,7 +13,16 @@ import polars as pl
 import py7zr
 
 from apps.api.src.celery_app import celery_app
-from workers.shared.sandbox import run_safe_cli, sanitize_filename
+from workers.shared.sandbox import (
+    DEFAULT_MAX_ARCHIVE_BYTES,
+    DEFAULT_MAX_ARCHIVE_ENTRIES,
+    _resolve_safe_member_path,
+    run_safe_cli,
+    safe_extract_7z,
+    safe_extract_zip,
+    sanitize_filename,
+    validate_zip_archive,
+)
 from workers.shared.worker_runtime import run_isolated_worker_job
 
 
@@ -24,6 +33,16 @@ def _stem_safe(path: Path) -> str:
         if len(parts) == 3:
             stem = parts[2]
     return Path(stem).stem or "document"
+
+
+_LO_SECURITY_XCU = """<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="DisableMacrosExecution" oor:op="fuse"><value>true</value></prop></item>
+  <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
+  <item oor:path="/org.openoffice.Office.Calc/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>2</value></prop></item>
+  <item oor:path="/org.openoffice.Office.Writer/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>2</value></prop></item>
+</oor:items>
+"""
 
 
 def _handle_office_to_pdf_pro(
@@ -37,13 +56,17 @@ def _handle_office_to_pdf_pro(
         )
     progress(35, "Rendering document cleanly via LibreOffice Headless")
     profile_dir = out_dir.parent / "lo_profile"
-    profile_dir.mkdir(parents=True, exist_ok=True)
+    lo_user_dir = profile_dir / "user"
+    lo_user_dir.mkdir(parents=True, exist_ok=True)
+    (lo_user_dir / "registrymodifications.xcu").write_text(_LO_SECURITY_XCU, encoding="utf-8")
     run_safe_cli(
         [
             soffice,
             "--headless",
             "--norestore",
             "--nologo",
+            "--nodefault",
+            "--nofirststartwizard",
             f"-env:UserInstallation={profile_dir.as_uri()}",
             "--convert-to",
             "pdf",
@@ -153,12 +176,17 @@ def _handle_pdf_to_office_pro(
 
         doc_pdf = fitz.open(str(in_path))
         docx_doc = Document()
-        for page_num, page in enumerate(doc_pdf, start=1):
-            docx_doc.add_heading(f"Page {page_num}", level=2)
-            for para in page.get_text("text").split("\n\n"):
-                clean = " ".join(para.split())
-                if clean:
-                    docx_doc.add_paragraph(clean)
+        for page_idx, page in enumerate(doc_pdf):
+            page_has_content = False
+            for blk in page.get_text("blocks", sort=True):
+                if len(blk) >= 7 and blk[6] != 0:
+                    continue
+                lines = [ln.rstrip() for ln in str(blk[4] or "").splitlines() if ln.strip()]
+                if lines:
+                    docx_doc.add_paragraph("\n".join(lines))
+                    page_has_content = True
+            if page_has_content and page_idx < len(doc_pdf) - 1:
+                docx_doc.add_page_break()
         doc_pdf.close()
         docx_doc.save(str(out_path))
 
@@ -199,6 +227,7 @@ def _handle_pdf_security_pro(
                 run_safe_cli(
                     [
                         gs,
+                        "-dSAFER",
                         "-sDEVICE=pdfwrite",
                         "-dCompatibilityLevel=1.5",
                         "-dPDFSETTINGS=/ebook",
@@ -269,7 +298,7 @@ def _handle_ebook_convert_calibre(
     if calibre:
         run_safe_cli([calibre, str(in_path), str(out_path)], cwd=out_dir.parent, timeout_sec=240)
     elif pandoc and target in ("epub", "docx", "html", "txt"):
-        run_safe_cli([pandoc, str(in_path), "-o", str(out_path)], cwd=out_dir.parent, timeout_sec=180)
+        run_safe_cli([pandoc, "--sandbox", str(in_path), "-o", str(out_path)], cwd=out_dir.parent, timeout_sec=180)
     else:
         raise RuntimeError(
             "Calibre CLI (ebook-convert) is required for MOBI/AZW3/FB2 conversion. "
@@ -297,6 +326,93 @@ def _handle_ebook_convert_calibre(
     }
 
 
+def _validate_7z_cli_listing(
+    seven_z: str,
+    archive_path: Path,
+    dest_dir: Path,
+    password: str | None,
+    cwd: Path,
+) -> None:
+    """Inspect `7z l -slt` listing for traversal, symlinks, entry caps, and uncompressed size before extraction."""
+    res = run_safe_cli(
+        [seven_z, "l", "-slt", f"-p{password}" if password else "-p-", str(archive_path)],
+        cwd=cwd,
+        timeout_sec=120,
+    )
+    dest_root = dest_dir.resolve()
+    lines = res.stdout.splitlines()
+    try:
+        start_idx = lines.index("----------") + 1
+    except ValueError:
+        start_idx = 0
+
+    blocks: list[dict[str, str]] = []
+    current: dict[str, str] = {}
+    for line in lines[start_idx:]:
+        stripped = line.strip()
+        if not stripped:
+            if current:
+                blocks.append(current)
+                current = {}
+            continue
+        if " = " in line:
+            key, val = line.split(" = ", 1)
+            current[key.strip()] = val.strip()
+    if current:
+        blocks.append(current)
+
+    if len(blocks) > DEFAULT_MAX_ARCHIVE_ENTRIES:
+        raise ValueError(
+            f"Archive exceeds maximum allowed entry count ({len(blocks)} > {DEFAULT_MAX_ARCHIVE_ENTRIES})."
+        )
+
+    declared_total = 0
+    for entry in blocks:
+        raw_path = entry.get("Path", "")
+        if not raw_path:
+            continue
+        mode = entry.get("Mode", "").strip()
+        attrs = entry.get("Attributes", "").strip()
+        if (
+            entry.get("Symbolic Link")
+            or entry.get("Hard Link")
+            or mode.startswith("l")
+            or attrs.lower().startswith("l")
+        ):
+            raise ValueError(f"Symbolic links inside archives are not permitted: {raw_path}")
+
+        is_dir = entry.get("Folder") == "+"
+        clean_path = raw_path.rstrip("/\\") if is_dir else raw_path
+        if clean_path:
+            _resolve_safe_member_path(dest_root, clean_path)
+        if not is_dir:
+            raw_size = entry.get("Size", "0")
+            try:
+                declared_total += max(0, int(raw_size or 0))
+            except ValueError:
+                pass
+            if declared_total > DEFAULT_MAX_ARCHIVE_BYTES:
+                raise ValueError(
+                    f"Archive uncompressed size exceeds security limit ({DEFAULT_MAX_ARCHIVE_BYTES} bytes)."
+                )
+
+
+def _unique_archive_name(raw_name: str, idx: int, seen: set[str]) -> str:
+    candidate = sanitize_filename(raw_name, f"file_{idx}.bin")
+    if candidate not in seen:
+        seen.add(candidate)
+        return candidate
+    stem = Path(candidate).stem
+    suffix = Path(candidate).suffix
+    counter = idx
+    while True:
+        deduped = f"{stem}_{counter}{suffix}"
+        if deduped not in seen:
+            seen.add(deduped)
+            return deduped
+        counter += 1
+
+
 def _handle_archive_pro_7z(
     inputs: list[tuple[Path, dict[str, str]]], params: dict[str, Any], out_dir: Path, progress
 ) -> dict[str, Any]:
@@ -306,16 +422,17 @@ def _handle_archive_pro_7z(
 
     progress(40, f"Processing archive action ({action})")
     if action == "extract":
-        from workers.shared.sandbox import safe_extract_zip, validate_zip_archive
-
         src_path, meta = inputs[0]
         extract_dir = out_dir / "extracted"
         extract_dir.mkdir(parents=True, exist_ok=True)
         if zipfile.is_zipfile(src_path) and not password:
             safe_extract_zip(src_path, extract_dir)
+        elif meta["mime"] == "application/x-7z-compressed" or src_path.suffix.lower() == ".7z":
+            safe_extract_7z(src_path, extract_dir, password=password or None)
         elif seven_z:
             if zipfile.is_zipfile(src_path):
                 validate_zip_archive(src_path, extract_dir)
+            _validate_7z_cli_listing(seven_z, src_path, extract_dir, password or None, out_dir.parent)
             cmd = [seven_z, "x", "-y", f"-o{extract_dir}"]
             if password:
                 cmd.append(f"-p{password}")
@@ -323,9 +440,10 @@ def _handle_archive_pro_7z(
                 cmd.append("-p-")
             cmd.append(str(src_path))
             run_safe_cli(cmd, cwd=out_dir.parent, timeout_sec=180)
-        elif meta["mime"] == "application/x-7z-compressed" or src_path.suffix.lower() == ".7z":
-            with py7zr.SevenZipFile(src_path, mode="r", password=password or None) as zf:
-                zf.extractall(path=extract_dir)
+            for item in extract_dir.rglob("*"):
+                if item.is_symlink():
+                    item.unlink(missing_ok=True)
+                    raise ValueError(f"Symbolic links inside archives are not permitted: {item.name}")
         else:
             raise RuntimeError("7z CLI is required to extract RAR/ISO archives.")
 
@@ -361,12 +479,13 @@ def _handle_archive_pro_7z(
         out_name = f"{out_name}.7z"
     out_7z = out_dir / out_name
     entries = []
+    seen_names: set[str] = set()
 
     if seven_z:
-        staged = out_dir / "stage"
+        staged = out_dir.parent / "stage"
         staged.mkdir(parents=True, exist_ok=True)
         for idx, (fp, meta) in enumerate(inputs):
-            name = sanitize_filename(meta["filename"], f"file_{idx}.bin")
+            name = _unique_archive_name(meta["filename"], idx, seen_names)
             shutil.copyfile(fp, staged / name)
             entries.append({"path": name, "size": fp.stat().st_size, "compressedSize": 0, "isDirectory": False})
         cmd = [seven_z, "a", "-t7z", "-mx=5", "-y"]
@@ -377,7 +496,7 @@ def _handle_archive_pro_7z(
     else:
         with py7zr.SevenZipFile(out_7z, mode="w", password=password or None) as zf:
             for idx, (fp, meta) in enumerate(inputs):
-                name = sanitize_filename(meta["filename"], f"file_{idx}.bin")
+                name = _unique_archive_name(meta["filename"], idx, seen_names)
                 zf.write(fp, arcname=name)
                 entries.append({"path": name, "size": fp.stat().st_size, "compressedSize": 0, "isDirectory": False})
 

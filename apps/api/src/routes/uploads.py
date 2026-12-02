@@ -11,8 +11,13 @@ from pydantic import BaseModel, Field
 
 from apps.api.src.config import get_settings
 from apps.api.src.manifest import CLOUD_TOOL_MANIFEST
-from apps.api.src.rate_limit import SlidingWindowRateLimiter, client_ip_from_request
-from apps.api.src.storage import LocalPresignedStorage, get_storage
+from apps.api.src.rate_limit import (
+    SlidingWindowRateLimiter,
+    client_ip_from_request,
+    get_upload_rate_limiter as _get_shared_upload_rate_limiter,
+    resolve_public_api_base,
+)
+from apps.api.src.storage import LocalPresignedStorage, get_storage, sign_token
 from workers.shared.sandbox import sanitize_filename
 
 router = APIRouter(prefix="/v1", tags=["uploads"])
@@ -29,10 +34,9 @@ _rate_limiter: SlidingWindowRateLimiter | None = None
 
 
 def get_upload_rate_limiter() -> SlidingWindowRateLimiter:
-    global _rate_limiter
-    if _rate_limiter is None:
-        _rate_limiter = SlidingWindowRateLimiter(get_settings().rate_limit_per_min)
-    return _rate_limiter
+    if _rate_limiter is not None:
+        return _rate_limiter
+    return _get_shared_upload_rate_limiter()
 
 
 @router.post("/uploads/presign")
@@ -51,7 +55,7 @@ def presign_upload(body: PresignUploadRequest, request: Request) -> dict[str, ob
         raise HTTPException(status_code=400, detail=f'Unknown cloud tool "{body.toolId}".')
 
     file_id = uuid.uuid4().hex
-    public_base = str(request.base_url).rstrip("/")
+    public_base = resolve_public_api_base(request, settings)
     storage = get_storage()
     ticket = storage.create_presigned_upload(
         file_id=file_id,
@@ -60,10 +64,17 @@ def presign_upload(body: PresignUploadRequest, request: Request) -> dict[str, ob
         byte_size=body.byteSize,
         public_api_base=public_base,
     )
+    upload_token = sign_token(
+        "upload",
+        ticket.object_key,
+        settings.presign_put_ttl_sec,
+        secret=settings.signing_secret,
+    )
     return {
         "fileId": ticket.file_id,
         "objectKey": ticket.object_key,
         "uploadUrl": ticket.upload_url,
+        "uploadToken": upload_token,
         "method": ticket.method,
         "expiresInSec": ticket.expires_in_sec,
         "headers": ticket.headers,
@@ -80,31 +91,68 @@ async def direct_signed_put_upload(
     sig: str = Query(...),
     mime: str = Query("application/octet-stream"),
     name: str = Query("upload.bin"),
+    maxBytes: int | None = Query(None),
 ) -> dict[str, object]:
     settings = get_settings()
+    get_upload_rate_limiter().check(client_ip_from_request(request))
+
     storage = get_storage()
     if not isinstance(storage, LocalPresignedStorage):
         raise HTTPException(status_code=400, detail="Direct endpoint is only active in local-presign mode.")
 
-    if not storage.verify_signature("put", key, exp, sig):
+    if (
+        maxBytes is None
+        or not key.startswith(f"uploads/{file_id}/")
+        or not storage.verify_put_signature(key, mime, name, maxBytes, exp, sig)
+    ):
         raise HTTPException(status_code=403, detail="Expired or invalid upload signature.")
 
-    body_bytes = await request.body()
-    max_bytes = settings.max_upload_mb * 1024 * 1024
-    if len(body_bytes) > max_bytes:
-        raise HTTPException(status_code=413, detail=f"File exceeds {settings.max_upload_mb} MB limit.")
+    gateway_max = settings.max_upload_mb * 1024 * 1024
+    effective_max = min(maxBytes, gateway_max)
 
-    storage.write_uploaded_bytes(key, body_bytes, mime=mime, filename=name)
-    return {"fileId": file_id, "objectKey": key, "byteSize": len(body_bytes)}
+    raw_content_length = request.headers.get("content-length")
+    if raw_content_length:
+        try:
+            if int(raw_content_length) > effective_max:
+                raise HTTPException(status_code=413, detail=f"File exceeds {settings.max_upload_mb} MB limit.")
+        except ValueError:
+            pass
+
+    try:
+        target, tmp_target = storage.stage_upload_path(key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid upload object key.") from exc
+
+    total_bytes = 0
+    try:
+        with tmp_target.open("wb") as fh:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                total_bytes += len(chunk)
+                if total_bytes > effective_max:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"File exceeds {settings.max_upload_mb} MB limit.",
+                    )
+                fh.write(chunk)
+        storage.finalize_staged_upload(tmp_target, target, total_bytes, mime=mime, filename=name)
+    except BaseException:
+        tmp_target.unlink(missing_ok=True)
+        raise
+
+    return {"fileId": file_id, "objectKey": key, "byteSize": total_bytes}
 
 
 @router.get("/downloads/direct")
 def direct_signed_download(
+    request: Request,
     key: str = Query(...),
     exp: int = Query(...),
     sig: str = Query(...),
     name: str = Query("output.bin"),
 ) -> FileResponse:
+    get_upload_rate_limiter().check(client_ip_from_request(request))
     storage = get_storage()
     if not isinstance(storage, LocalPresignedStorage):
         raise HTTPException(status_code=400, detail="Direct endpoint is only active in local-presign mode.")

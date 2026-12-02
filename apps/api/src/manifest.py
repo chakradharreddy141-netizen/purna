@@ -54,7 +54,6 @@ _PRO_IMAGE_INPUTS = (
     "image/png",
     "image/jpeg",
     "image/webp",
-    "application/postscript",
     "image/*",
 )
 

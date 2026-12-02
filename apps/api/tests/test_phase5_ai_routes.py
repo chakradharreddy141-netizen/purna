@@ -122,18 +122,126 @@ def test_cors_origin_regex_allows_vercel_preview_origins(monkeypatch: pytest.Mon
     from apps.api.src.config import get_settings
 
     monkeypatch.setenv("CORS_ORIGINS", "https://purna.example.com")
-    monkeypatch.setenv("CORS_ORIGIN_REGEX", r"^https://[a-zA-Z0-9-]+\.vercel\.app$")
+    monkeypatch.setenv("CORS_ORIGIN_REGEX", r"^https://purna(?:-[a-zA-Z0-9-]+)*\.vercel\.app$")
     get_settings.cache_clear()
     try:
         client = TestClient(create_app())
-        res = client.options(
+        allowed = client.options(
             "/v1/health",
             headers={
                 "Origin": "https://purna-preview-123.vercel.app",
                 "Access-Control-Request-Method": "GET",
             },
         )
-        assert res.status_code == 200
-        assert res.headers.get("access-control-allow-origin") == "https://purna-preview-123.vercel.app"
+        assert allowed.status_code == 200
+        assert allowed.headers.get("access-control-allow-origin") == "https://purna-preview-123.vercel.app"
+
+        allowed_prod = client.options(
+            "/v1/health",
+            headers={
+                "Origin": "https://purna.vercel.app",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert allowed_prod.status_code == 200
+        assert allowed_prod.headers.get("access-control-allow-origin") == "https://purna.vercel.app"
+
+        blocked = client.options(
+            "/v1/health",
+            headers={
+                "Origin": "https://evil-app.vercel.app",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert "access-control-allow-origin" not in blocked.headers
     finally:
+        get_settings.cache_clear()
+
+
+def test_ai_status_requires_api_key_when_only_openai_base_url_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AI_WORKER_URL", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+
+    client = TestClient(create_app())
+    res = client.get("/v1/ai/status")
+    assert res.status_code == 200
+    payload = res.json()
+    assert payload["configured"] is False
+    assert payload["mode"] == "unconfigured"
+    assert payload["capabilities"]["whisper"] is False
+
+
+def test_ai_document_returns_502_on_non_json_and_http_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+    import apps.api.src.rate_limit as rate_limit_mod
+    from apps.api.src.config import get_settings
+
+    monkeypatch.setenv("AI_WORKER_URL", "http://ai-worker.test")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    class NonJsonResponse:
+        status_code = 200
+        text = "<html>502 Bad Gateway</html>"
+
+        def json(self) -> dict[str, object]:
+            raise ValueError("Expecting value")
+
+    class NonJsonClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> "NonJsonClient":
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            pass
+
+        async def post(self, url: str, **kwargs: object) -> NonJsonResponse:
+            return NonJsonResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", NonJsonClient)
+    rate_limit_mod._ai_rate_limiter = rate_limit_mod.SlidingWindowRateLimiter(10, redis_url=None)
+    try:
+        client = TestClient(create_app())
+        res = client.post(
+            "/v1/ai/document",
+            json={"text": "Summarize quarterly cashflow figures.", "task": "summarize"},
+        )
+        assert res.status_code == 502
+
+        class FailingClient(NonJsonClient):
+            async def post(self, url: str, **kwargs: object) -> NonJsonResponse:
+                raise httpx.ConnectError("connection refused")
+
+        monkeypatch.setattr(httpx, "AsyncClient", FailingClient)
+        res_err = client.post(
+            "/v1/ai/document",
+            json={"text": "Summarize quarterly cashflow figures.", "task": "summarize"},
+        )
+        assert res_err.status_code == 502
+    finally:
+        rate_limit_mod._ai_rate_limiter = None
+        get_settings.cache_clear()
+
+
+def test_ai_document_enforces_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    import apps.api.src.rate_limit as rate_limit_mod
+    from apps.api.src.config import get_settings
+
+    monkeypatch.delenv("AI_WORKER_URL", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    rate_limit_mod._ai_rate_limiter = rate_limit_mod.SlidingWindowRateLimiter(2, redis_url=None)
+    try:
+        client = TestClient(create_app())
+        for _ in range(2):
+            r = client.post("/v1/ai/document", json={"text": "Hello", "task": "summarize"})
+            assert r.status_code == 503
+        blocked = client.post("/v1/ai/document", json={"text": "Hello", "task": "summarize"})
+        assert blocked.status_code == 429
+    finally:
+        rate_limit_mod._ai_rate_limiter = None
         get_settings.cache_clear()

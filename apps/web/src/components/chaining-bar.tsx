@@ -79,7 +79,7 @@ export function ChainingBar({ artifact, currentToolId }: ChainingBarProps) {
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-2 text-xs font-medium" style={{ color: 'var(--ink-secondary)' }}>
           <GitBranch className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
-          <span>Pipe output to...</span>
+          <span>Continue editing with...</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -160,7 +160,7 @@ export function ChainingBar({ artifact, currentToolId }: ChainingBarProps) {
         <div className="flex items-center justify-between gap-2 text-xs" style={{ color: 'var(--status-local-ink)' }}>
           <span className="inline-flex items-center gap-1.5">
             <Check className="h-3.5 w-3.5" />
-            <span>Workflow recipe saved locally in IndexedDB.</span>
+            <span>Workflow saved for reuse.</span>
           </span>
           <Link href="/workflows" className="underline font-medium">
             Open Workflows

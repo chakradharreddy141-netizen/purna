@@ -139,7 +139,7 @@ export const DATA_ARCHIVES_PHASE2B_CATALOG: ToolConfig[] = [
   {
     id: 'gzip-zlib-codec',
     name: 'GZIP & Zlib File Compressor',
-    description: 'Compress any file into single-stream .gz / .zlib with tunable level or decompress .gz files back.',
+    description: 'Compress files into .gz / .zlib or extract .gz compressed files.',
     keywords: ['gzip', 'gz', 'zlib', 'deflate', 'decompress', 'gunzip'],
     domain: 'archives',
     acceptedInputs: ['*/*'],
@@ -151,7 +151,7 @@ export const DATA_ARCHIVES_PHASE2B_CATALOG: ToolConfig[] = [
       {
         type: 'select',
         key: 'mode',
-        label: 'Codec operation',
+        label: 'Action',
         defaultValue: 'compress-gzip',
         options: [
           { value: 'compress-gzip', label: 'Compress -> .gz (GZIP)' },
@@ -162,7 +162,7 @@ export const DATA_ARCHIVES_PHASE2B_CATALOG: ToolConfig[] = [
       { type: 'slider', key: 'level', label: 'Compression level', defaultValue: 6, min: 0, max: 9, step: 1 },
     ],
     engineTarget: 'wasm-worker',
-    ctaLabel: 'Run GZIP codec',
+    ctaLabel: 'Compress / Extract',
     cloudFallbackThresholdMB: { mobile: 100, desktop: 400 },
   },
   {

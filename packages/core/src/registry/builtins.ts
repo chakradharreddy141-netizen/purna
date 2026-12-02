@@ -73,7 +73,7 @@ export const PHASE1_TOOL_CONFIGS: ToolConfig[] = [
     id: 'checksum-verifier',
     name: 'File Checksum & Hash Verifier',
     description:
-      'Compute SHA-256, SHA-512, and SHA-1 digests via Web Crypto and verify against an expected hash.',
+      'Generate SHA-256, SHA-512, and SHA-1 fingerprints and verify file integrity.',
     keywords: ['checksum', 'hash', 'sha256', 'sha512', 'sha1', 'verify', 'digest', 'integrity'],
     domain: 'dev-text',
     acceptedInputs: ['*/*'],
@@ -188,7 +188,7 @@ export const PHASE2_TOOL_CONFIGS: ToolConfig[] = [
   {
     id: 'pdf-merge',
     name: 'Merge PDFs',
-    description: 'Combine multiple PDF documents into one ordered file locally via pdf-lib.',
+    description: 'Combine multiple PDF documents into one ordered file right on your device.',
     keywords: ['pdf', 'merge', 'combine', 'join', 'append', 'pages'],
     domain: 'pdf',
     acceptedInputs: ['application/pdf'],
@@ -207,7 +207,7 @@ export const PHASE2_TOOL_CONFIGS: ToolConfig[] = [
       {
         type: 'toggle',
         key: 'useObjectStreams',
-        label: 'Compact object streams',
+        label: 'Optimize file size',
         defaultValue: true,
       },
     ],
@@ -314,7 +314,7 @@ export const PHASE2_TOOL_CONFIGS: ToolConfig[] = [
   {
     id: 'pdf-compress',
     name: 'Compress & Optimize PDF',
-    description: 'Strip unused metadata and rewrite PDF structures with object streams to trim file size.',
+    description: 'Trim hidden extra data and optimize PDF files to make them smaller.',
     keywords: ['pdf', 'compress', 'optimize', 'shrink', 'strip metadata', 'reduce size'],
     domain: 'pdf',
     acceptedInputs: ['application/pdf'],
@@ -326,13 +326,13 @@ export const PHASE2_TOOL_CONFIGS: ToolConfig[] = [
       {
         type: 'toggle',
         key: 'stripMetadata',
-        label: 'Strip author, title, and producer metadata',
+        label: 'Remove author and document metadata',
         defaultValue: true,
       },
       {
         type: 'toggle',
         key: 'useObjectStreams',
-        label: 'Enable compressed object streams',
+        label: 'Extra size optimization',
         defaultValue: true,
       },
     ],
@@ -343,7 +343,7 @@ export const PHASE2_TOOL_CONFIGS: ToolConfig[] = [
   {
     id: 'pdf-to-images',
     name: 'PDF to Images',
-    description: 'Render PDF pages to PNG or JPEG locally using PDF.js and OffscreenCanvas.',
+    description: 'Save PDF pages as crisp PNG or JPEG images right in your browser.',
     keywords: ['pdf', 'png', 'jpg', 'jpeg', 'render', 'rasterize', 'pages', 'images'],
     domain: 'pdf',
     acceptedInputs: ['application/pdf'],
@@ -444,7 +444,7 @@ export const PHASE2_TOOL_CONFIGS: ToolConfig[] = [
   {
     id: 'image-convert',
     name: 'Bulk Image Converter',
-    description: 'Convert JPG, PNG, WebP, and AVIF images in batches via wasm-vips or OffscreenCanvas.',
+    description: 'Convert JPG, PNG, WebP, and AVIF photos in batches quickly on your device.',
     keywords: ['image', 'convert', 'jpg', 'png', 'webp', 'avif', 'bulk'],
     domain: 'images',
     acceptedInputs: ['image/jpeg', 'image/png', 'image/webp', 'image/avif'],
@@ -642,7 +642,7 @@ export const PHASE2_TOOL_CONFIGS: ToolConfig[] = [
   {
     id: 'spreadsheet-convert',
     name: 'Spreadsheet & Data Converter',
-    description: 'Cross-convert XLSX, CSV, TSV, JSON, and Apache Parquet locally via SheetJS and DuckDB.',
+    description: 'Convert spreadsheets and tables between Excel, CSV, TSV, JSON, and Parquet.',
     keywords: ['xlsx', 'csv', 'tsv', 'json', 'parquet', 'excel', 'spreadsheet', 'convert'],
     domain: 'spreadsheets',
     acceptedInputs: [
@@ -782,8 +782,8 @@ export const PHASE2_TOOL_CONFIGS: ToolConfig[] = [
   },
   {
     id: 'duckdb-sql',
-    name: 'Browser SQL Query (DuckDB)',
-    description: 'Run analytical SQL queries directly on CSV, JSON, or Parquet files inside DuckDB-Wasm.',
+    name: 'SQL Query on Data Files',
+    description: 'Run SQL queries directly on CSV, JSON, or Parquet files inside your browser.',
     keywords: ['sql', 'duckdb', 'query', 'csv', 'json', 'parquet', 'analytics'],
     domain: 'spreadsheets',
     acceptedInputs: ['text/csv', 'application/json', 'application/vnd.apache.parquet'],
@@ -933,7 +933,7 @@ export const PHASE2_TOOL_CONFIGS: ToolConfig[] = [
   {
     id: 'archive-create',
     name: 'Create ZIP Archive',
-    description: 'Package staged files into a single compressed .zip archive locally via fflate.',
+    description: 'Package files into a single compressed .zip folder ready to share.',
     keywords: ['zip', 'compress', 'archive', 'bundle', 'package'],
     domain: 'archives',
     acceptedInputs: ['*/*'],

@@ -11,10 +11,10 @@ import {
   type ToolDomain,
   type WorkerOutputArtifact,
 } from '@purna/core';
-import { AlertTriangle, ArrowRight, Download, FileUp, Play, Search, Trash2, Upload } from 'lucide-react';
+import { AlertTriangle, ArrowRight, ChevronDown, Clock, Download, FileUp, Play, Search, Trash2, Upload } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { PrivacyBadge } from '@/components/privacy-badge';
 import { executeMultiHopPathInBrowser } from '@/lib/pipeline-executor';
 import {
@@ -22,56 +22,51 @@ import {
   usePipeStore,
   type StagedInputItem,
 } from '@/lib/pipe-store';
+import { formatDomainLabel, formatMimeChip, handleTabListKeyDown, useDropZoneDrag } from '@/lib/ui-a11y';
 import { downloadArtifact, formatBytes } from '@/lib/worker-client';
 
 const DOMAIN_FILTERS: Array<{ id: 'all' | ToolDomain; label: string }> = [
   { id: 'all', label: 'All' },
-  { id: 'docs', label: 'Docs & Office' },
+  { id: 'docs', label: 'Documents' },
   { id: 'pdf', label: 'PDF' },
-  { id: 'images', label: 'Images & QR' },
+  { id: 'images', label: 'Images' },
   { id: 'audio', label: 'Audio' },
-  { id: 'video', label: 'Video & Subtitles' },
-  { id: 'ai', label: 'OCR & AI' },
+  { id: 'video', label: 'Video' },
+  { id: 'ai', label: 'OCR & Text' },
   { id: 'spreadsheets', label: 'Spreadsheets' },
   { id: 'archives', label: 'Archives' },
   { id: 'ebooks', label: 'E-Books' },
   { id: 'fonts', label: 'Fonts' },
-  { id: 'dev-text', label: 'Dev & Security' },
+  { id: 'dev-text', label: 'Text & Data' },
 ];
 
 function ToolCardInner({
   tool,
-  footerLabel,
+  statusLabel,
 }: {
   tool: ToolConfig;
-  footerLabel: string;
+  statusLabel?: string;
 }) {
   const privacy = resolvePrivacyStatus(tool);
-  const tier = resolveToolTier(tool);
+  const formatChips = useMemo(
+    () => Array.from(new Set(tool.outputFormats.map(formatMimeChip))).slice(0, 3),
+    [tool.outputFormats],
+  );
+  const extraFormats = Math.max(0, new Set(tool.outputFormats.map(formatMimeChip)).size - formatChips.length);
+
   return (
     <>
       <div className="min-w-0 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            <span
-              className="rounded px-1.5 py-0.5 font-mono text-[11px]"
-              style={{
-                backgroundColor: 'var(--bg-muted)',
-                color: 'var(--ink-secondary)',
-              }}
-            >
-              {tool.domain}
-            </span>
-            <span
-              className="rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide"
-              style={{
-                backgroundColor: tier === 'core' ? 'var(--accent-soft)' : 'var(--bg-muted)',
-                color: tier === 'core' ? 'var(--accent)' : 'var(--ink-muted)',
-              }}
-            >
-              {tier}
-            </span>
-          </div>
+          <span
+            className="rounded px-1.5 py-0.5 font-mono text-[11px]"
+            style={{
+              backgroundColor: 'var(--bg-muted)',
+              color: 'var(--ink-secondary)',
+            }}
+          >
+            {formatDomainLabel(tool.domain)}
+          </span>
           <PrivacyBadge status={privacy} compact />
         </div>
         <h3 className="font-display text-base font-semibold" style={{ color: 'var(--ink-primary)' }}>
@@ -86,9 +81,32 @@ function ToolCardInner({
         className="flex min-w-0 items-center justify-between gap-2 border-t pt-3 text-xs"
         style={{ borderColor: 'var(--border)' }}
       >
-        <span className="truncate font-mono" style={{ color: 'var(--ink-muted)' }}>
-          {footerLabel}
-        </span>
+        {statusLabel ? (
+          <span className="truncate font-mono" style={{ color: 'var(--ink-muted)' }}>
+            {statusLabel}
+          </span>
+        ) : (
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
+            {formatChips.map((chip) => (
+              <span
+                key={chip}
+                className="rounded border px-1.5 py-0.5 font-mono text-[10px]"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--ink-secondary)',
+                }}
+              >
+                {chip}
+              </span>
+            ))}
+            {extraFormats > 0 && (
+              <span className="font-mono text-[10px]" style={{ color: 'var(--ink-muted)' }}>
+                +{extraFormats}
+              </span>
+            )}
+          </div>
+        )}
         <ArrowRight
           className="h-4 w-4 shrink-0 transition-transform group-hover:translate-x-0.5"
           style={{ color: 'var(--accent)' }}
@@ -100,13 +118,13 @@ function ToolCardInner({
 
 export function OmniBox() {
   const router = useRouter();
-  const { stageForTool } = usePipeStore();
+  const { stageForTool, recentToolIds, recordRecentTool } = usePipeStore();
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [dragging, setDragging] = useState(false);
   const [staged, setStaged] = useState<StagedInputItem[]>([]);
   const [readingFiles, setReadingFiles] = useState(false);
   const [selectedDomain, setSelectedDomain] = useState<'all' | ToolDomain>('all');
   const [filterText, setFilterText] = useState('');
+  const [showAllSpecialized, setShowAllSpecialized] = useState(false);
   const [targetMime, setTargetMime] = useState('');
   const [allowCloudHops, setAllowCloudHops] = useState(true);
   const [pipeRunning, setPipeRunning] = useState(false);
@@ -153,7 +171,7 @@ export function OmniBox() {
       });
       setPipeOutput(result.finalArtifact);
     } catch (err) {
-      setPipeError((err as Error).message || 'Multi-hop conversion failed.');
+      setPipeError((err as Error).message || 'Quick conversion could not finish.');
     } finally {
       setPipeRunning(false);
       setPipeProgress(null);
@@ -173,14 +191,13 @@ export function OmniBox() {
     }
   }, []);
 
-  const onDrop = useCallback(
-    (event: DragEvent<HTMLDivElement>) => {
-      event.preventDefault();
-      setDragging(false);
-      void handleFiles(event.dataTransfer.files);
+  const handleDroppedFiles = useCallback(
+    (files: FileList | null) => {
+      void handleFiles(files);
     },
     [handleFiles],
   );
+  const { dragging, onDragEnter, onDragOver, onDragLeave, onDrop } = useDropZoneDrag(handleDroppedFiles);
 
   const visibleTools = useMemo(() => {
     const query = filterText.trim();
@@ -196,7 +213,32 @@ export function OmniBox() {
     return defaultRegistry.search(query).filter((t) => allowedIds.has(t.id));
   }, [staged, selectedDomain, filterText]);
 
+  const isDefaultAllCatalog =
+    staged.length === 0 && selectedDomain === 'all' && filterText.trim().length === 0;
+
+  const coreTools = useMemo(
+    () => visibleTools.filter((t) => resolveToolTier(t) === 'core'),
+    [visibleTools],
+  );
+  const specializedTools = useMemo(
+    () => visibleTools.filter((t) => resolveToolTier(t) !== 'core'),
+    [visibleTools],
+  );
+  const displayedTools = useMemo(() => {
+    if (!isDefaultAllCatalog || showAllSpecialized) return visibleTools;
+    return coreTools;
+  }, [isDefaultAllCatalog, showAllSpecialized, visibleTools, coreTools]);
+
+  const recentTools = useMemo(
+    () =>
+      recentToolIds
+        .map((id) => defaultRegistry.getById(id))
+        .filter((tool): tool is ToolConfig => Boolean(tool)),
+    [recentToolIds],
+  );
+
   const launchTool = (tool: ToolConfig) => {
+    recordRecentTool(tool.id);
     if (staged.length > 0) {
       stageForTool(tool.id, staged);
     }
@@ -215,8 +257,7 @@ export function OmniBox() {
             Drop a file. Pick an operation.
           </h1>
           <p className="text-sm leading-relaxed sm:text-base" style={{ color: 'var(--ink-secondary)' }}>
-            Purna inspects header magic bytes on your device to identify true file formats and
-            surface only compatible tools.
+            Everything runs privately on your device. Drop any file to convert, edit, or organize it in seconds.
           </p>
         </div>
         <PrivacyBadge status={{ mode: 'local', label: 'Processed locally on your device' }} />
@@ -224,13 +265,11 @@ export function OmniBox() {
 
       {/* Drop-First Omni-Box */}
       <section
-        onDragOver={(e) => {
-          e.preventDefault();
-          setDragging(true);
-        }}
-        onDragLeave={() => setDragging(false)}
+        onDragEnter={onDragEnter}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
         onDrop={onDrop}
-        className="rounded-lg border transition-[border-color]"
+        className="rounded-lg border transition-colors"
         style={{
           backgroundColor: dragging ? 'var(--accent-soft)' : 'var(--bg-surface)',
           borderColor: dragging ? 'var(--accent)' : 'var(--border)',
@@ -264,11 +303,11 @@ export function OmniBox() {
             <div className="space-y-1">
               <p className="text-sm font-medium" style={{ color: 'var(--ink-primary)' }}>
                 {readingFiles
-                  ? 'Inspecting file headers...'
+                  ? 'Reading files...'
                   : 'Drag and drop files here, or browse from your device'}
               </p>
               <p className="font-mono text-xs" style={{ color: 'var(--ink-muted)' }}>
-                PDF, images, SVG, XLSX/CSV/Parquet, DOCX/MD, ZIP/GZ, JSON/YAML/XML, or any binary
+                PDF, images, Word, Excel, ZIP, audio, video, and more
               </p>
             </div>
           </div>
@@ -277,11 +316,7 @@ export function OmniBox() {
             <button
               type="button"
               onClick={() => inputRef.current?.click()}
-              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-md px-4 text-sm font-medium whitespace-nowrap transition-colors sm:flex-none"
-              style={{
-                backgroundColor: 'var(--accent)',
-                color: 'var(--accent-ink)',
-              }}
+              className="btn-primary inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-md px-4 text-sm font-medium whitespace-nowrap sm:flex-none"
             >
               <Upload className="h-4 w-4 shrink-0" />
               <span>Select files</span>
@@ -340,8 +375,9 @@ export function OmniBox() {
                         backgroundColor: 'var(--bg-muted)',
                         color: 'var(--ink-secondary)',
                       }}
+                      title={item.detected.mime}
                     >
-                      {item.detected.mime}
+                      {formatMimeChip(item.detected.mime)}
                     </span>
                     <span className="font-mono text-xs tabular-nums" style={{ color: 'var(--ink-muted)' }}>
                       {formatBytes(item.size)}
@@ -356,7 +392,7 @@ export function OmniBox() {
                       >
                         <AlertTriangle className="h-3 w-3 shrink-0" />
                         <span>
-                          Declared .{item.detected.declaredExtension}, detected .{item.detected.extension}
+                          File extension (.{item.detected.declaredExtension}) looks like .{item.detected.extension}
                         </span>
                       </span>
                     )}
@@ -365,7 +401,7 @@ export function OmniBox() {
                   <button
                     type="button"
                     onClick={() => removeItem(item.id)}
-                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-muted)]"
+                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-muted)] sm:h-9 sm:w-9"
                     style={{ color: 'var(--ink-muted)' }}
                     aria-label={`Remove ${item.name}`}
                   >
@@ -384,10 +420,10 @@ export function OmniBox() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="space-y-0.5">
                     <p className="text-xs font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                      Convert to target format (Multi-Hop Graph)
+                      Quick format conversion
                     </p>
                     <p className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                      Resolves shortest local/cloud hop chain automatically from {formatMimeLabel(primaryMime)}
+                      Convert cleanly from {formatMimeChip(primaryMime)} without opening a separate tool
                     </p>
                   </div>
 
@@ -398,7 +434,7 @@ export function OmniBox() {
                       onChange={(e) => setAllowCloudHops(e.target.checked)}
                       className="accent-[var(--accent)]"
                     />
-                    <span>Include cloud hops</span>
+                    <span>Allow cloud formats</span>
                   </label>
                 </div>
 
@@ -420,7 +456,7 @@ export function OmniBox() {
                   >
                     {reachableTargets.map((mime) => (
                       <option key={mime} value={mime}>
-                        {formatMimeLabel(mime)} ({mime})
+                        {formatMimeLabel(mime)}
                       </option>
                     ))}
                   </select>
@@ -430,8 +466,7 @@ export function OmniBox() {
                     data-testid="omnibox-convert-btn"
                     disabled={pipeRunning || !resolvedPath}
                     onClick={() => void runQuickConvert()}
-                    className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-md px-4 text-xs font-medium whitespace-nowrap disabled:opacity-45"
-                    style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-ink)' }}
+                    className="btn-primary inline-flex min-h-[40px] items-center justify-center gap-2 rounded-md px-4 text-xs font-medium whitespace-nowrap"
                   >
                     <Play className="h-3.5 w-3.5" />
                     <span>{pipeRunning ? 'Converting...' : 'Convert now'}</span>
@@ -457,7 +492,8 @@ export function OmniBox() {
                         }}
                       >
                         <span>
-                          {idx + 1}. {hop.label} ({hop.engineTarget === 'cloud-queue' ? 'Cloud' : 'Local'})
+                          {idx + 1}. {hop.label}
+                          {hop.engineTarget === 'cloud-queue' ? ' · Cloud' : ''}
                         </span>
                       </span>
                     ))}
@@ -494,7 +530,7 @@ export function OmniBox() {
                     <button
                       type="button"
                       onClick={() => downloadArtifact(pipeOutput)}
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded border px-3 text-xs font-medium"
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded border px-3 text-xs font-medium sm:min-h-[34px]"
                       style={{
                         backgroundColor: 'var(--bg-surface)',
                         borderColor: 'var(--border)',
@@ -512,16 +548,52 @@ export function OmniBox() {
         )}
       </section>
 
+      {isDefaultAllCatalog && recentTools.length > 0 && (
+        <section className="space-y-3" aria-label="Recently used tools">
+          <div className="flex items-center gap-2">
+            <Clock className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+            <h2 className="font-display text-sm font-semibold" style={{ color: 'var(--ink-primary)' }}>
+              Recently used
+            </h2>
+          </div>
+          <div className="no-scrollbar -mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:pb-0">
+            {recentTools.map((tool) => (
+              <Link
+                key={tool.id}
+                href={`/tools/${tool.id}`}
+                onClick={() => recordRecentTool(tool.id)}
+                className="inline-flex min-h-[40px] shrink-0 items-center gap-2 rounded-md border px-3 text-xs font-medium whitespace-nowrap transition-colors hover:border-[var(--accent)]"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--ink-primary)',
+                }}
+              >
+                <span>{tool.name}</span>
+                <span className="font-mono text-[10px]" style={{ color: 'var(--ink-muted)' }}>
+                  {formatDomainLabel(tool.domain)}
+                </span>
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Domain Filter & Compatible Tool Grid */}
       <section className="space-y-4">
         <div className="flex flex-col gap-3">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center justify-between gap-3">
               <h2 className="font-display text-lg font-semibold">
-                {staged.length > 0 ? 'Compatible tools for staged files' : 'Available tools'}
+                {staged.length > 0
+                  ? 'Compatible tools for staged files'
+                  : isDefaultAllCatalog && !showAllSpecialized
+                    ? 'Popular tools'
+                    : 'All tools'}
               </h2>
               <span className="font-mono text-xs tabular-nums sm:hidden" style={{ color: 'var(--ink-muted)' }}>
-                {visibleTools.length} {visibleTools.length === 1 ? 'tool' : 'tools'}
+                {displayedTools.length}
+                {isDefaultAllCatalog && !showAllSpecialized ? ` of ${visibleTools.length}` : ''} tools
               </span>
             </div>
 
@@ -535,9 +607,9 @@ export function OmniBox() {
                   type="search"
                   value={filterText}
                   onChange={(e) => setFilterText(e.target.value)}
-                  placeholder="Filter tools (docx, redact, jwt)..."
+                  placeholder="Search tools (PDF, resize, ZIP)..."
                   aria-label="Filter available tools"
-                  className="min-h-[36px] w-full rounded-md border pl-8 pr-3 text-xs outline-none transition-colors focus:border-[var(--accent)]"
+                  className="min-h-[40px] w-full rounded-md border pl-8 pr-3 text-xs outline-none transition-colors focus:border-[var(--accent)] sm:min-h-[36px]"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
                     borderColor: 'var(--border)',
@@ -547,13 +619,19 @@ export function OmniBox() {
               </label>
 
               <span className="hidden shrink-0 font-mono text-xs tabular-nums sm:inline" style={{ color: 'var(--ink-muted)' }}>
-                {visibleTools.length} {visibleTools.length === 1 ? 'tool' : 'tools'}
+                {displayedTools.length}
+                {isDefaultAllCatalog && !showAllSpecialized ? ` of ${visibleTools.length}` : ''} tools
               </span>
             </div>
           </div>
 
           {staged.length === 0 && (
-            <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Filter by domain">
+            <div
+              className="no-scrollbar -mx-4 flex items-center gap-1.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:pb-0"
+              role="tablist"
+              aria-label="Filter by domain"
+              onKeyDown={handleTabListKeyDown}
+            >
               {DOMAIN_FILTERS.map((domain) => {
                 const active = selectedDomain === domain.id;
                 return (
@@ -562,8 +640,9 @@ export function OmniBox() {
                     type="button"
                     role="tab"
                     aria-selected={active}
+                    tabIndex={active ? 0 : -1}
                     onClick={() => setSelectedDomain(domain.id)}
-                    className="min-h-[34px] rounded-md border px-2.5 text-xs font-medium whitespace-nowrap transition-colors"
+                    className="min-h-[40px] shrink-0 rounded-md border px-3 text-xs font-medium whitespace-nowrap transition-colors sm:min-h-[36px] sm:px-2.5"
                     style={{
                       backgroundColor: active ? 'var(--accent)' : 'var(--bg-surface)',
                       borderColor: active ? 'var(--accent)' : 'var(--border)',
@@ -578,7 +657,7 @@ export function OmniBox() {
           )}
         </div>
 
-        {visibleTools.length === 0 ? (
+        {displayedTools.length === 0 ? (
           <div
             className="rounded-lg border p-6 text-sm"
             style={{
@@ -592,44 +671,74 @@ export function OmniBox() {
               : `No tools matched "${filterText}". Clear the filter to inspect all domains.`}
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {visibleTools.map((tool) => {
-              const needsMoreSlots = staged.length > 0 && staged.length < tool.inputSlots.min;
-              const footerLabel =
-                staged.length > 0
-                  ? needsMoreSlots
-                    ? `Needs ${tool.inputSlots.min} inputs (${staged.length} staged)`
-                    : `Open with ${staged.length} staged`
-                  : tool.outputFormats.slice(0, 3).join(' · ');
+          <>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {displayedTools.map((tool) => {
+                const needsMoreSlots = staged.length > 0 && staged.length < tool.inputSlots.min;
+                const statusLabel =
+                  staged.length > 0
+                    ? needsMoreSlots
+                      ? `Needs ${tool.inputSlots.min} inputs (${staged.length} staged)`
+                      : `Open with ${staged.length} staged`
+                    : undefined;
 
-              const cardStyle = {
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border)',
-                boxShadow: 'var(--shadow-subtle)',
-              };
+                const cardStyle = {
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border)',
+                  boxShadow: 'var(--shadow-subtle)',
+                };
 
-              return staged.length > 0 ? (
+                return staged.length > 0 ? (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    onClick={() => launchTool(tool)}
+                    className="group flex min-w-0 flex-col justify-between gap-4 rounded-lg border p-5 text-left transition-[border-color] hover:border-[var(--border-strong)]"
+                    style={cardStyle}
+                  >
+                    <ToolCardInner tool={tool} statusLabel={statusLabel} />
+                  </button>
+                ) : (
+                  <Link
+                    key={tool.id}
+                    href={`/tools/${tool.id}`}
+                    onClick={() => recordRecentTool(tool.id)}
+                    className="group flex min-w-0 flex-col justify-between gap-4 rounded-lg border p-5 transition-[border-color] hover:border-[var(--border-strong)]"
+                    style={cardStyle}
+                  >
+                    <ToolCardInner tool={tool} />
+                  </Link>
+                );
+              })}
+            </div>
+
+            {isDefaultAllCatalog && specializedTools.length > 0 && (
+              <div className="flex justify-center pt-2">
                 <button
-                  key={tool.id}
                   type="button"
-                  onClick={() => launchTool(tool)}
-                  className="group flex min-w-0 flex-col justify-between gap-4 rounded-lg border p-5 text-left transition-[border-color] hover:border-[var(--border-strong)]"
-                  style={cardStyle}
+                  onClick={() => setShowAllSpecialized((v) => !v)}
+                  aria-expanded={showAllSpecialized}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-md border px-4 text-xs font-medium transition-colors hover:border-[var(--border-strong)]"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--ink-primary)',
+                  }}
                 >
-                  <ToolCardInner tool={tool} footerLabel={footerLabel} />
+                  <span>
+                    {showAllSpecialized
+                      ? 'Show fewer tools'
+                      : `Browse ${specializedTools.length} more tools`}
+                  </span>
+                  <ChevronDown
+                    className={`h-4 w-4 transition-transform ${showAllSpecialized ? 'rotate-180' : ''}`}
+                    style={{ color: 'var(--ink-muted)' }}
+                    aria-hidden="true"
+                  />
                 </button>
-              ) : (
-                <Link
-                  key={tool.id}
-                  href={`/tools/${tool.id}`}
-                  className="group flex min-w-0 flex-col justify-between gap-4 rounded-lg border p-5 transition-[border-color] hover:border-[var(--border-strong)]"
-                  style={cardStyle}
-                >
-                  <ToolCardInner tool={tool} footerLabel={footerLabel} />
-                </Link>
-              );
-            })}
-          </div>
+              </div>
+            )}
+          </>
         )}
       </section>
     </div>

@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   ArrowUp,
   Bot,
+  ChevronDown,
   Cloud,
   Download,
   FileUp,
@@ -23,7 +24,8 @@ import { useEffect, useRef, useState } from 'react';
 import { ParameterPanel } from '@/components/parameter-panel';
 import { useWorkflowBatch } from '@/hooks/use-workflow-batch';
 import { getCloudApiBase, isCloudApiConfigured } from '@/lib/cloud-client';
-import { detectNativeRuntime, shareOrDownloadArtifact, type NativeRuntimeInfo } from '@/lib/native-bridge';
+import { detectNativeRuntime, shareOrDownloadArtifact } from '@/lib/native-bridge';
+import { formatDomainLabel } from '@/lib/ui-a11y';
 
 export default function WorkflowsPage() {
   const {
@@ -69,16 +71,14 @@ export default function WorkflowsPage() {
   const [aiTask, setAiTask] = useState<'summarize' | 'translate' | 'extract-json'>('summarize');
   const [aiOutputText, setAiOutputText] = useState('');
   const [aiError, setAiError] = useState<string | null>(null);
-  const [nativeInfo, setNativeInfo] = useState<NativeRuntimeInfo>({ platform: 'web' });
+  const [cloudPanelOpen, setCloudPanelOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     let active = true;
-    void detectNativeRuntime().then((info) => {
-      if (active) setNativeInfo(info);
-    });
+    void detectNativeRuntime().catch(() => {});
     void (async () => {
       if (!isCloudApiConfigured()) {
         if (active) {
@@ -108,7 +108,7 @@ export default function WorkflowsPage() {
         if (!active) return;
         setAiStatus({
           configured: false,
-          hint: 'Optional Cloud AI is offline/unconfigured. Set AI_WORKER_URL, GEMINI_API_KEY, or OPENAI_API_KEY in apps/api to enable cloud LLM & Whisper endpoints.',
+          hint: 'Optional Cloud AI is offline in local-only mode. Browser OCR and local workflows remain active.',
         });
       }
     })();
@@ -145,29 +145,26 @@ export default function WorkflowsPage() {
     <div className="min-w-0 space-y-8">
       <div className="flex flex-col gap-3 border-b pb-5 sm:flex-row sm:items-end sm:justify-between" style={{ borderColor: 'var(--border)' }}>
         <div className="min-w-0 space-y-1.5">
-          <Link href="/" className="inline-flex items-center gap-1.5 text-xs font-medium hover:underline" style={{ color: 'var(--ink-muted)' }}>
+          <Link href="/" className="inline-flex min-h-[36px] items-center gap-1.5 py-1 text-xs font-medium hover:underline" style={{ color: 'var(--ink-muted)' }}>
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
             <span>All tools</span>
           </Link>
-          <h1 className="font-display text-2xl font-semibold sm:text-3xl">Workflow Recipes & Batch Pipelines</h1>
+          <h1 className="font-display text-2xl font-semibold sm:text-3xl">Workflows & Batch Automation</h1>
           <p className="text-sm" style={{ color: 'var(--ink-secondary)' }}>
-            Chain tools into repeatable local IndexedDB recipes, import or export JSON definitions, and replay across batches of files.
+            Chain tools into reusable workflows and run them across a batch of files in one click.
           </p>
         </div>
-        <span className="self-start rounded-md border px-2.5 py-1 font-mono text-xs sm:self-auto" style={{ borderColor: 'var(--border)', color: 'var(--ink-secondary)', backgroundColor: 'var(--bg-surface)' }}>
-          Runtime: {nativeInfo.platform}
-        </span>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[280px_minmax(0,1fr)]">
         <aside className="min-w-0 space-y-4">
           <div className="flex items-center justify-between">
-            <h2 className="font-display text-sm font-semibold">Saved Recipes ({recipes.length})</h2>
+            <h2 className="font-display text-sm font-semibold">Saved Workflows ({recipes.length})</h2>
             <button
               type="button"
               data-testid="new-workflow-btn"
               onClick={createNewDraft}
-              className="inline-flex min-h-[34px] items-center gap-1 rounded border px-2.5 text-xs font-medium"
+              className="inline-flex min-h-[40px] items-center gap-1 rounded border px-3 text-xs font-medium sm:min-h-[34px] sm:px-2.5"
               style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
             >
               <Plus className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} aria-hidden="true" />
@@ -178,7 +175,7 @@ export default function WorkflowsPage() {
           <div className="space-y-2" data-testid="workflow-recipe-list">
             {recipes.length === 0 ? (
               <p className="rounded-md border p-4 text-xs" style={{ borderColor: 'var(--border)', color: 'var(--ink-muted)', backgroundColor: 'var(--bg-surface)' }}>
-                No saved recipes yet. Create one here or click Save as Workflow after chaining any tools.
+                No saved workflows yet. Create one here or click Save as Workflow after editing a file.
               </p>
             ) : (
               recipes.map((r) => {
@@ -202,7 +199,7 @@ export default function WorkflowsPage() {
                       type="button"
                       aria-label={`Delete ${r.name}`}
                       onClick={() => void handleDelete(r.id)}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded hover:bg-[var(--bg-muted)]"
+                      className="inline-flex h-10 w-10 items-center justify-center rounded hover:bg-[var(--bg-muted)] sm:h-8 sm:w-8"
                       style={{ color: 'var(--ink-muted)' }}
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -231,21 +228,21 @@ export default function WorkflowsPage() {
             <button
               type="button"
               onClick={() => importInputRef.current?.click()}
-              className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded border px-3 text-xs font-medium"
+              className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded border px-3 text-xs font-medium sm:min-h-[36px]"
               style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
             >
               <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Import JSON</span>
+              <span>Import</span>
             </button>
             <button
               type="button"
               disabled={draftSteps.length === 0}
               onClick={handleExport}
-              className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded border px-3 text-xs font-medium disabled:opacity-40"
+              className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded border px-3 text-xs font-medium disabled:cursor-not-allowed disabled:bg-[var(--btn-disabled-bg)] disabled:text-[var(--btn-disabled-ink)] sm:min-h-[36px]"
               style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Export JSON</span>
+              <span>Export</span>
             </button>
           </div>
         </aside>
@@ -255,7 +252,7 @@ export default function WorkflowsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <GitMerge className="h-4 w-4" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-                <h2 className="font-display text-base font-semibold">Pipeline Builder</h2>
+                <h2 className="font-display text-base font-semibold">Workflow Steps</h2>
               </div>
               <div className="flex items-center gap-2">
                 {supabaseStatus.configured && selectedId && (
@@ -266,7 +263,7 @@ export default function WorkflowsPage() {
                     style={{ borderColor: 'var(--border)' }}
                   >
                     <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Sync Supabase</span>
+                    <span>Sync</span>
                   </button>
                 )}
                 <button
@@ -274,10 +271,9 @@ export default function WorkflowsPage() {
                   data-testid="save-workflow-btn"
                   disabled={draftSteps.length === 0}
                   onClick={() => void handleSave()}
-                  className="inline-flex min-h-[36px] items-center rounded-md px-3.5 text-xs font-medium disabled:opacity-40"
-                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-ink)' }}
+                  className="btn-primary inline-flex min-h-[40px] items-center rounded-md px-3.5 text-xs font-medium sm:min-h-[36px]"
                 >
-                  Save Recipe
+                  Save Workflow
                 </button>
               </div>
             </div>
@@ -285,16 +281,16 @@ export default function WorkflowsPage() {
             <div className="grid gap-3 sm:grid-cols-2">
               <input
                 type="text"
-                aria-label="Recipe name"
+                aria-label="Workflow name"
                 value={draftName}
                 onChange={(e) => setDraftName(e.target.value)}
-                placeholder="Recipe name"
+                placeholder="Workflow name"
                 className="min-h-[38px] w-full min-w-0 rounded-md border px-3 text-xs"
                 style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)' }}
               />
               <input
                 type="text"
-                aria-label="Recipe description"
+                aria-label="Workflow description"
                 value={draftDesc}
                 onChange={(e) => setDraftDesc(e.target.value)}
                 placeholder="Optional description"
@@ -318,13 +314,10 @@ export default function WorkflowsPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span className="font-mono text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                          #{idx + 1}
+                          Step {idx + 1}
                         </span>
                         <span className="font-medium break-words" style={{ color: 'var(--ink-primary)' }}>
                           {step.label || step.toolId}
-                        </span>
-                        <span className="font-mono text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                          ({step.toolId})
                         </span>
                       </div>
                       <div className="flex items-center gap-1">
@@ -334,7 +327,7 @@ export default function WorkflowsPage() {
                             aria-expanded={isExpanded}
                             aria-label={`Configure parameters for step ${idx + 1}`}
                             onClick={() => setExpandedStepId(isExpanded ? null : step.id)}
-                            className="inline-flex h-8 items-center gap-1 rounded border px-2 text-[11px] font-medium"
+                            className="inline-flex h-10 items-center gap-1 rounded border px-2.5 text-[11px] font-medium sm:h-8 sm:px-2"
                             style={{
                               borderColor: isExpanded ? 'var(--accent)' : 'var(--border)',
                               backgroundColor: 'var(--bg-surface)',
@@ -342,7 +335,7 @@ export default function WorkflowsPage() {
                             }}
                           >
                             <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
-                            <span>Params</span>
+                            <span>Options</span>
                           </button>
                         )}
                         <button
@@ -350,7 +343,7 @@ export default function WorkflowsPage() {
                           aria-label={`Move step ${idx + 1} up`}
                           onClick={() => moveStep(idx, -1)}
                           disabled={idx === 0}
-                          className="inline-flex h-8 w-8 items-center justify-center rounded border disabled:opacity-30"
+                          className="inline-flex h-10 w-10 items-center justify-center rounded border disabled:opacity-35 sm:h-8 sm:w-8"
                           style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
                         >
                           <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
@@ -360,7 +353,7 @@ export default function WorkflowsPage() {
                           aria-label={`Move step ${idx + 1} down`}
                           onClick={() => moveStep(idx, 1)}
                           disabled={idx === draftSteps.length - 1}
-                          className="inline-flex h-8 w-8 items-center justify-center rounded border disabled:opacity-30"
+                          className="inline-flex h-10 w-10 items-center justify-center rounded border disabled:opacity-35 sm:h-8 sm:w-8"
                           style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
                         >
                           <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
@@ -369,7 +362,7 @@ export default function WorkflowsPage() {
                           type="button"
                           aria-label={`Remove step ${idx + 1}`}
                           onClick={() => removeStep(step.id)}
-                          className="inline-flex h-8 w-8 items-center justify-center rounded hover:bg-[var(--bg-surface)]"
+                          className="inline-flex h-10 w-10 items-center justify-center rounded hover:bg-[var(--bg-surface)] sm:h-8 sm:w-8"
                           style={{ color: 'var(--ink-muted)' }}
                         >
                           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -405,7 +398,7 @@ export default function WorkflowsPage() {
               >
                 {allTools.map((t) => (
                   <option key={t.id} value={t.id}>
-                    [{t.domain}] {t.name}
+                    {formatDomainLabel(t.domain)} · {t.name}
                   </option>
                 ))}
               </select>
@@ -413,7 +406,7 @@ export default function WorkflowsPage() {
                 type="button"
                 data-testid="add-workflow-step-btn"
                 onClick={addStep}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border px-3.5 text-xs font-medium"
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-md border px-3.5 text-xs font-medium sm:min-h-[38px]"
                 style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-muted)' }}
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -435,7 +428,7 @@ export default function WorkflowsPage() {
 
           <section className="space-y-4 rounded-lg border p-5" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-display text-base font-semibold">Batch Replay Runner</h2>
+              <h2 className="font-display text-base font-semibold">Batch Run</h2>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -452,7 +445,7 @@ export default function WorkflowsPage() {
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded border px-3 text-xs font-medium"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded border px-3 text-xs font-medium sm:min-h-[36px]"
                 style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-muted)' }}
               >
                 <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
@@ -465,7 +458,7 @@ export default function WorkflowsPage() {
                 {batchFiles.map((f) => (
                   <span
                     key={f.id}
-                    className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1 font-mono text-xs"
+                    className="inline-flex items-center gap-1 rounded border py-0.5 pl-2.5 pr-1 font-mono text-xs"
                     style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-muted)' }}
                   >
                     <span>{f.name}</span>
@@ -473,45 +466,53 @@ export default function WorkflowsPage() {
                       type="button"
                       disabled={batchRunning}
                       onClick={() => removeBatchFile(f.id)}
-                      className="inline-flex h-4 w-4 items-center justify-center rounded hover:bg-[var(--bg-surface)] disabled:opacity-40"
+                      className="inline-flex h-9 w-9 items-center justify-center rounded hover:bg-[var(--bg-surface)] disabled:opacity-40 sm:h-7 sm:w-7"
                       style={{ color: 'var(--ink-muted)' }}
                       aria-label={`Remove ${f.name}`}
                     >
-                      <X className="h-3 w-3" aria-hidden="true" />
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                   </span>
                 ))}
               </div>
             )}
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                data-testid="run-batch-workflow-btn"
-                disabled={batchRunning || batchFiles.length === 0 || draftSteps.length === 0}
-                onClick={() => void handleRunBatch()}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-md px-4 text-xs font-medium disabled:opacity-40"
-                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-ink)' }}
-              >
-                <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{batchRunning ? 'Running batch...' : `Run recipe across ${batchFiles.length} file(s)`}</span>
-              </button>
-
-              {batchRunning && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  data-testid="cancel-batch-workflow-btn"
-                  onClick={handleCancelBatch}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-md border px-4 text-xs font-medium"
-                  style={{
-                    backgroundColor: 'var(--status-danger-bg)',
-                    color: 'var(--status-danger-ink)',
-                    borderColor: 'var(--border)',
-                  }}
+                  data-testid="run-batch-workflow-btn"
+                  disabled={batchRunning || batchFiles.length === 0 || draftSteps.length === 0}
+                  onClick={() => void handleRunBatch()}
+                  className="btn-primary inline-flex min-h-[44px] items-center gap-2 rounded-md px-4 text-xs font-medium"
                 >
-                  <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Cancel batch</span>
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{batchRunning ? 'Running batch...' : `Run recipe across ${batchFiles.length} file(s)`}</span>
                 </button>
+
+                {batchRunning && (
+                  <button
+                    type="button"
+                    data-testid="cancel-batch-workflow-btn"
+                    onClick={handleCancelBatch}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-md border px-4 text-xs font-medium"
+                    style={{
+                      backgroundColor: 'var(--status-danger-bg)',
+                      color: 'var(--status-danger-ink)',
+                      borderColor: 'var(--border)',
+                    }}
+                  >
+                    <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Cancel batch</span>
+                  </button>
+                )}
+              </div>
+              {!batchRunning && (draftSteps.length === 0 || batchFiles.length === 0) && (
+                <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+                  {draftSteps.length === 0
+                    ? 'Add at least one tool step above, then select batch files to run.'
+                    : 'Add one or more batch files to execute this pipeline.'}
+                </p>
               )}
             </div>
 
@@ -554,7 +555,7 @@ export default function WorkflowsPage() {
                     <button
                       type="button"
                       onClick={() => void shareOrDownloadArtifact(out)}
-                      className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded border px-3 font-medium"
+                      className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded border px-3 font-medium sm:min-h-[34px]"
                       style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
                     >
                       <Download className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} aria-hidden="true" />
@@ -566,62 +567,89 @@ export default function WorkflowsPage() {
             )}
           </section>
 
-          <section className="min-w-0 space-y-4 rounded-lg border p-4 sm:p-5" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }} data-testid="optional-ai-panel">
+          <section className="min-w-0 rounded-lg border p-4 sm:p-5" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }} data-testid="optional-ai-panel">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Bot className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-                <h2 className="font-display text-base font-semibold">Optional Cloud AI & Sync Settings</h2>
+                <h2 className="font-display text-sm font-semibold sm:text-base">Optional Cloud AI & Sync</h2>
+                <span
+                  className="rounded px-2 py-0.5 font-mono text-[11px]"
+                  style={{
+                    backgroundColor: aiStatus?.configured ? 'var(--status-local-bg)' : 'var(--bg-muted)',
+                    color: aiStatus?.configured ? 'var(--status-local-ink)' : 'var(--ink-muted)',
+                  }}
+                >
+                  {aiStatus?.configured ? 'Cloud AI Ready' : 'Local-Only Default'}
+                </span>
               </div>
-              <span className="font-mono text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                {aiStatus?.configured ? 'Cloud AI Ready' : 'Local-Only Default'}
-              </span>
+
+              <button
+                type="button"
+                aria-expanded={cloudPanelOpen}
+                onClick={() => setCloudPanelOpen((open) => !open)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border px-3 text-xs font-medium sm:min-h-[34px]"
+                style={{
+                  borderColor: 'var(--border)',
+                  backgroundColor: 'var(--bg-muted)',
+                  color: 'var(--ink-primary)',
+                }}
+              >
+                <span>{cloudPanelOpen ? 'Hide options' : 'Cloud options'}</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform ${cloudPanelOpen ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
             </div>
 
-            <div className="space-y-1.5 text-xs [overflow-wrap:anywhere]" style={{ color: 'var(--ink-secondary)' }}>
-              <p>{supabaseStatus.hint}</p>
-              <p>{aiStatus?.hint || 'Checking optional Cloud AI availability...'}</p>
-            </div>
+            {cloudPanelOpen && (
+              <div className="mt-4 space-y-4 border-t pt-4" style={{ borderColor: 'var(--border)' }}>
+                <div className="space-y-1.5 text-xs [overflow-wrap:anywhere]" style={{ color: 'var(--ink-secondary)' }}>
+                  <p>{supabaseStatus.hint}</p>
+                  <p>{aiStatus?.hint || 'Checking optional Cloud AI availability...'}</p>
+                </div>
 
-            <div className="space-y-2 border-t pt-2" style={{ borderColor: 'var(--border)' }}>
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  aria-label="Document AI task"
-                  value={aiTask}
-                  onChange={(e) => setAiTask(e.target.value as 'summarize' | 'translate' | 'extract-json')}
-                  className="min-h-[36px] w-full min-w-0 max-w-full rounded-md border px-2.5 text-xs sm:w-auto"
-                  style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)' }}
-                >
-                  <option value="summarize">Summarize text / OCR output</option>
-                  <option value="translate">Translate text cleanly</option>
-                  <option value="extract-json">Extract structured JSON</option>
-                </select>
-                <button
-                  type="button"
-                  data-testid="run-optional-ai-btn"
-                  onClick={() => void handleRunAiDocument()}
-                  disabled={!aiInputText.trim()}
-                  className="inline-flex min-h-[36px] items-center rounded-md border px-3 text-xs font-medium disabled:opacity-40"
-                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-muted)' }}
-                >
-                  Run Document AI
-                </button>
+                <div className="space-y-2 border-t pt-3" style={{ borderColor: 'var(--border)' }}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Document AI task"
+                      value={aiTask}
+                      onChange={(e) => setAiTask(e.target.value as 'summarize' | 'translate' | 'extract-json')}
+                      className="min-h-[40px] w-full min-w-0 max-w-full rounded-md border px-2.5 text-xs sm:min-h-[36px] sm:w-auto"
+                      style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)' }}
+                    >
+                      <option value="summarize">Summarize text / OCR output</option>
+                      <option value="translate">Translate text cleanly</option>
+                      <option value="extract-json">Extract structured JSON</option>
+                    </select>
+                    <button
+                      type="button"
+                      data-testid="run-optional-ai-btn"
+                      onClick={() => void handleRunAiDocument()}
+                      disabled={!aiInputText.trim()}
+                      className="btn-primary inline-flex min-h-[40px] items-center rounded-md px-3 text-xs font-medium sm:min-h-[36px]"
+                    >
+                      Run Document AI
+                    </button>
+                  </div>
+                  <textarea
+                    aria-label="Document AI input text"
+                    value={aiInputText}
+                    onChange={(e) => setAiInputText(e.target.value)}
+                    rows={3}
+                    placeholder="Paste extracted text to test optional LLM summarization/translation/JSON extraction..."
+                    className="w-full rounded-md border p-2.5 font-mono text-xs"
+                    style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)' }}
+                  />
+                  {aiError && <p role="alert" className="text-xs" style={{ color: 'var(--status-cloud-ink)' }}>{aiError}</p>}
+                  {aiOutputText && (
+                    <pre className="max-h-40 overflow-auto rounded border p-3 font-mono text-xs" style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)' }}>
+                      {aiOutputText}
+                    </pre>
+                  )}
+                </div>
               </div>
-              <textarea
-                aria-label="Document AI input text"
-                value={aiInputText}
-                onChange={(e) => setAiInputText(e.target.value)}
-                rows={3}
-                placeholder="Paste extracted text to test optional LLM summarization/translation/JSON extraction..."
-                className="w-full rounded-md border p-2.5 font-mono text-xs"
-                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)' }}
-              />
-              {aiError && <p role="alert" className="text-xs" style={{ color: 'var(--status-cloud-ink)' }}>{aiError}</p>}
-              {aiOutputText && (
-                <pre className="max-h-40 overflow-auto rounded border p-3 font-mono text-xs" style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)' }}>
-                  {aiOutputText}
-                </pre>
-              )}
-            </div>
+            )}
           </section>
         </div>
       </div>

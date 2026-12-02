@@ -1,18 +1,27 @@
 'use client';
 
-import { defaultRegistry } from '@purna/core';
+import { defaultRegistry, type ToolConfig } from '@purna/core';
 import { Command } from 'cmdk';
-import { ArrowRight, Search, X } from 'lucide-react';
+import { ArrowRight, Clock, Search, X } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { usePipeStore } from '@/lib/pipe-store';
+import { formatDomainLabel } from '@/lib/ui-a11y';
 
 function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('');
   const router = useRouter();
+  const { recentToolIds, recordRecentTool } = usePipeStore();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const tools = defaultRegistry.search(query);
+  const recentTools = useMemo(
+    () =>
+      recentToolIds
+        .map((id) => defaultRegistry.getById(id))
+        .filter((tool): tool is ToolConfig => Boolean(tool)),
+    [recentToolIds],
+  );
 
   useEffect(() => {
     previousFocusRef.current =
@@ -56,6 +65,7 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   };
 
   const navigateToTool = (id: string) => {
+    recordRecentTool(id);
     onClose();
     router.push(`/tools/${id}`);
   };
@@ -90,14 +100,14 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
               autoFocus
               value={query}
               onValueChange={setQuery}
-              placeholder="Jump to a tool or format (docx, redact, pptx, duckdb, jwt, epub)..."
+              placeholder="Search tools or file types (PDF, Word, Excel, JPG, MP4)..."
               className="w-full bg-transparent text-sm outline-none placeholder:text-[var(--ink-muted)]"
               style={{ color: 'var(--ink-primary)' }}
             />
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-muted)]"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-muted)] sm:h-9 sm:w-9"
               style={{ color: 'var(--ink-muted)' }}
               aria-label="Close search"
             >
@@ -111,41 +121,82 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
                 No matching tools for &ldquo;{query}&rdquo;.
               </div>
             ) : (
-              <Command.Group heading="Registered tools">
-                {tools.map((tool) => (
-                  <Command.Item
-                    key={tool.id}
-                    value={tool.id}
-                    onSelect={() => navigateToTool(tool.id)}
-                    className="flex cursor-pointer items-center justify-between gap-3 rounded-md px-3 py-2.5 text-sm transition-colors"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-medium" style={{ color: 'var(--ink-primary)' }}>
-                          {tool.name}
-                        </span>
-                        <span
-                          className="rounded px-1.5 py-0.5 font-mono text-[11px]"
-                          style={{
-                            backgroundColor: 'var(--bg-muted)',
-                            color: 'var(--ink-secondary)',
-                          }}
-                        >
-                          {tool.domain}
-                        </span>
+              <>
+                {query.trim().length === 0 && recentTools.length > 0 && (
+                  <Command.Group heading="Recently used">
+                    {recentTools.map((tool) => (
+                      <Command.Item
+                        key={`recent-${tool.id}`}
+                        value={`recent:${tool.id}`}
+                        onSelect={() => navigateToTool(tool.id)}
+                        className="flex cursor-pointer items-center justify-between gap-3 rounded-md px-3 py-2.5 text-sm transition-colors"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Clock className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                            <span className="font-medium" style={{ color: 'var(--ink-primary)' }}>
+                              {tool.name}
+                            </span>
+                            <span
+                              className="rounded px-1.5 py-0.5 font-mono text-[11px]"
+                              style={{
+                                backgroundColor: 'var(--bg-muted)',
+                                color: 'var(--ink-secondary)',
+                              }}
+                            >
+                              {formatDomainLabel(tool.domain)}
+                            </span>
+                          </div>
+                          <p className="truncate text-xs" style={{ color: 'var(--ink-muted)' }}>
+                            {tool.description}
+                          </p>
+                        </div>
+                        <ArrowRight
+                          className="h-4 w-4 shrink-0"
+                          style={{ color: 'var(--ink-muted)' }}
+                          aria-hidden="true"
+                        />
+                      </Command.Item>
+                    ))}
+                  </Command.Group>
+                )}
+
+                <Command.Group heading="All tools">
+                  {tools.map((tool) => (
+                    <Command.Item
+                      key={tool.id}
+                      value={tool.id}
+                      onSelect={() => navigateToTool(tool.id)}
+                      className="flex cursor-pointer items-center justify-between gap-3 rounded-md px-3 py-2.5 text-sm transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium" style={{ color: 'var(--ink-primary)' }}>
+                            {tool.name}
+                          </span>
+                          <span
+                            className="rounded px-1.5 py-0.5 font-mono text-[11px]"
+                            style={{
+                              backgroundColor: 'var(--bg-muted)',
+                              color: 'var(--ink-secondary)',
+                            }}
+                          >
+                            {formatDomainLabel(tool.domain)}
+                          </span>
+                        </div>
+                        <p className="truncate text-xs" style={{ color: 'var(--ink-muted)' }}>
+                          {tool.description}
+                        </p>
                       </div>
-                      <p className="truncate text-xs" style={{ color: 'var(--ink-muted)' }}>
-                        {tool.description}
-                      </p>
-                    </div>
-                    <ArrowRight
-                      className="h-4 w-4 shrink-0"
-                      style={{ color: 'var(--ink-muted)' }}
-                      aria-hidden="true"
-                    />
-                  </Command.Item>
-                ))}
-              </Command.Group>
+                      <ArrowRight
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: 'var(--ink-muted)' }}
+                        aria-hidden="true"
+                      />
+                    </Command.Item>
+                  ))}
+                </Command.Group>
+              </>
             )}
           </Command.List>
 

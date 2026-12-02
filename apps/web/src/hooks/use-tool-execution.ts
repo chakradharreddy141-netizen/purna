@@ -73,6 +73,24 @@ export function resolveWorkspacePrivacyStatus(options: {
   return resolvePrivacyStatus(tool, totalBytes, isMobile);
 }
 
+const MAX_AUTO_PREVIEW_BYTES = 20 * 1024 * 1024;
+
+/** Determine whether a tool supports fast non-blocking debounced live preview on-device. */
+export function isLivePreviewSupported(
+  tool: Pick<ToolConfig, 'domain' | 'engineTarget' | 'id'>,
+  executionRoute: 'local' | 'cloud',
+  totalBytes: number,
+): boolean {
+  if (executionRoute !== 'local' || tool.engineTarget !== 'wasm-worker') return false;
+  if (totalBytes <= 0 || totalBytes > MAX_AUTO_PREVIEW_BYTES) return false;
+  return (
+    tool.domain === 'images' ||
+    tool.domain === 'pdf' ||
+    tool.domain === 'dev-text' ||
+    tool.domain === 'docs'
+  );
+}
+
 export interface UseToolExecutionOptions {
   tool: ToolConfig;
   totalBytes: number;
@@ -90,6 +108,8 @@ export function useToolExecution({
   onCompleted,
 }: UseToolExecutionOptions) {
   const [running, setRunning] = useState(false);
+  const [previewUpdating, setPreviewUpdating] = useState(false);
+  const [completedSignature, setCompletedSignature] = useState<string | null>(null);
   const [progress, setProgress] = useState<WorkerProgressEvent | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -175,99 +195,139 @@ export function useToolExecution({
     setPreferCloudForHybrid(false);
   }, []);
 
-  const handleRun = useCallback(async () => {
-    const workerInputs = buildWorkerInputs();
-    if (workerInputs.length < tool.inputSlots.min) {
-      setErrorMsg(`Please provide at least ${tool.inputSlots.min} input(s) before running.`);
-      return;
-    }
-
-    const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    latestJobIdRef.current = jobId;
-    setActiveJobId(jobId);
-    setRunning(true);
-    setErrorMsg(null);
-    setFallbackNotice(null);
-    setProgress({
-      jobId,
-      stage: 'reading',
-      percent: 5,
-      message:
-        executionRoute === 'cloud' ? 'Connecting to encrypted cloud queue' : 'Preparing local worker',
-    });
-
-    try {
-      if (executionRoute === 'cloud') {
-        const controller = new AbortController();
-        cloudAbortRef.current = controller;
-        remoteJobIdRef.current = null;
-        remoteJobTokenRef.current = null;
-        const result = await runCloudJobWithFallback(
-          {
-            jobId,
-            toolId: tool.id,
-            inputs: workerInputs,
-            params,
-          },
-          (evt) => {
-            if (latestJobIdRef.current === jobId) setProgress(evt);
-          },
-          (rid, token) => {
-            remoteJobIdRef.current = rid;
-            remoteJobTokenRef.current = token ?? null;
-          },
-          controller.signal,
-        );
-        if (latestJobIdRef.current !== jobId) return;
-        if (result.fallbackNotice) {
-          setFallbackNotice(result.fallbackNotice);
+  const executeTool = useCallback(
+    async (options: { signature?: string; quiet?: boolean } = {}) => {
+      const { signature, quiet = false } = options;
+      const workerInputs = buildWorkerInputs();
+      if (workerInputs.length < tool.inputSlots.min) {
+        if (!quiet) {
+          setErrorMsg(`Please add at least ${tool.inputSlots.min} input(s) first.`);
         }
-        setOutputs(result.outputs);
-        setDurationMs(result.durationMs);
-        onCompleted?.(tool.id, tool.name, params);
-      } else {
-        const controller = new AbortController();
-        localAbortRef.current = controller;
-        const result = await runLocalToolJob(
-          tool.domain,
-          {
-            jobId,
-            toolId: tool.id,
-            inputs: workerInputs,
-            params,
-          },
-          (evt) => {
-            if (latestJobIdRef.current === jobId) setProgress(evt);
-          },
-          controller.signal,
-        );
-        if (latestJobIdRef.current !== jobId) return;
-        setOutputs(result.outputs);
-        setDurationMs(result.durationMs);
-        onCompleted?.(tool.id, tool.name, params);
-      }
-    } catch (error) {
-      if (
-        latestJobIdRef.current !== jobId ||
-        isJobCancelledError(error) ||
-        cloudAbortRef.current?.signal.aborted ||
-        localAbortRef.current?.signal.aborted
-      ) {
         return;
       }
-      setErrorMsg((error as Error).message || 'Processing failed.');
-    } finally {
-      if (latestJobIdRef.current === jobId) {
-        cloudAbortRef.current = null;
-        localAbortRef.current = null;
-        remoteJobIdRef.current = null;
-        remoteJobTokenRef.current = null;
-        setRunning(false);
-        setActiveJobId(null);
-        setProgress(null);
+
+      if (quiet) {
+        localAbortRef.current?.abort();
       }
-    }
-  }, [buildWorkerInputs, executionRoute, onCompleted, params, tool.domain, tool.id, tool.inputSlots.min, tool.name]);
+
+      const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      latestJobIdRef.current = jobId;
+      setActiveJobId(jobId);
+      setErrorMsg(null);
+      setFallbackNotice(null);
+
+      if (quiet) {
+        setPreviewUpdating(true);
+      } else {
+        setRunning(true);
+        setPreviewUpdating(false);
+        setProgress({
+          jobId,
+          stage: 'reading',
+          percent: 5,
+          message:
+            executionRoute === 'cloud'
+              ? 'Uploading for cloud processing'
+              : 'Preparing file',
+        });
+      }
+
+      try {
+        if (executionRoute === 'cloud') {
+          const controller = new AbortController();
+          cloudAbortRef.current = controller;
+          remoteJobIdRef.current = null;
+          remoteJobTokenRef.current = null;
+          const result = await runCloudJobWithFallback(
+            {
+              jobId,
+              toolId: tool.id,
+              inputs: workerInputs,
+              params,
+            },
+            (evt) => {
+              if (!quiet && latestJobIdRef.current === jobId) setProgress(evt);
+            },
+            (rid, token) => {
+              remoteJobIdRef.current = rid;
+              remoteJobTokenRef.current = token ?? null;
+            },
+            controller.signal,
+          );
+          if (latestJobIdRef.current !== jobId) return;
+          if (result.fallbackNotice) {
+            setFallbackNotice(result.fallbackNotice);
+          }
+          setOutputs(result.outputs);
+          setDurationMs(result.durationMs);
+          if (signature !== undefined) setCompletedSignature(signature);
+          onCompleted?.(tool.id, tool.name, params);
+        } else {
+          const controller = new AbortController();
+          localAbortRef.current = controller;
+          const result = await runLocalToolJob(
+            tool.domain,
+            {
+              jobId,
+              toolId: tool.id,
+              inputs: workerInputs,
+              params,
+            },
+            (evt) => {
+              if (!quiet && latestJobIdRef.current === jobId) setProgress(evt);
+            },
+            controller.signal,
+          );
+          if (latestJobIdRef.current !== jobId) return;
+          setOutputs(result.outputs);
+          setDurationMs(result.durationMs);
+          if (signature !== undefined) setCompletedSignature(signature);
+          if (!quiet) {
+            onCompleted?.(tool.id, tool.name, params);
+          }
+        }
+      } catch (error) {
+        if (
+          latestJobIdRef.current !== jobId ||
+          isJobCancelledError(error) ||
+          cloudAbortRef.current?.signal.aborted ||
+          localAbortRef.current?.signal.aborted
+        ) {
+          return;
+        }
+        setErrorMsg((error as Error).message || 'Processing failed.');
+      } finally {
+        if (latestJobIdRef.current === jobId) {
+          cloudAbortRef.current = null;
+          localAbortRef.current = null;
+          remoteJobIdRef.current = null;
+          remoteJobTokenRef.current = null;
+          setRunning(false);
+          setPreviewUpdating(false);
+          setActiveJobId(null);
+          setProgress(null);
+        }
+      }
+    },
+    [buildWorkerInputs, executionRoute, onCompleted, params, tool.domain, tool.id, tool.inputSlots.min, tool.name],
+  );
+
+  const handleRun = useCallback(
+    (signature?: string) => executeTool({ signature, quiet: false }),
+    [executeTool],
+  );
+
+  const runPreview = useCallback(
+    (signature: string) => executeTool({ signature, quiet: true }),
+    [executeTool],
+  );
+
+  const clearOutputs = useCallback(() => {
+    setOutputs([]);
+    setCompletedSignature(null);
+    setErrorMsg(null);
+    setFallbackNotice(null);
+  }, []);
 
   const handleCancel = useCallback(async () => {
     const jobToCancel = activeJobId;
@@ -316,6 +376,8 @@ export function useToolExecution({
 
   return {
     running,
+    previewUpdating,
+    completedSignature,
     progress,
     errorMsg,
     setErrorMsg,
@@ -331,6 +393,8 @@ export function useToolExecution({
     executionRoute,
     privacyStatus,
     handleRun,
+    runPreview,
+    clearOutputs,
     handleCancel,
     handleSelectiveArchiveExtract,
   };

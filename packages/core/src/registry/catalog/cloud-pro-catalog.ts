@@ -43,14 +43,14 @@ export const CLOUD_PRO_PHASE4_CATALOG: ToolConfig[] = [
     inputSlots: { min: 1, max: 1, labels: ['Office document'] },
     parameterSchema: [],
     engineTarget: 'cloud-queue',
-    ctaLabel: 'Convert via LibreOffice',
+    ctaLabel: 'Convert to PDF',
     cloudFallbackThresholdMB: { mobile: 0, desktop: 0 },
   },
   {
     id: 'pdf-to-office-pro',
-    name: 'PDF to Editable Word / Excel (Pro)',
+    name: 'PDF to Editable Word / Excel',
     description:
-      'Convert complex multi-column PDFs and tables into editable DOCX or XLSX spreadsheets via PyMuPDF and Polars.',
+      'Convert multi-column PDFs and tables into editable Word (.docx) or Excel (.xlsx) files.',
     keywords: ['pdf to docx', 'pdf to word', 'pdf to excel', 'pdf to xlsx', 'editable', 'cloud'],
     domain: 'pdf',
     acceptedInputs: ['application/pdf'],
@@ -81,7 +81,7 @@ export const CLOUD_PRO_PHASE4_CATALOG: ToolConfig[] = [
   },
   {
     id: 'pdf-security-pro',
-    name: 'PDF Lock, Unlock & Ghostscript Compress',
+    name: 'PDF Lock, Unlock & Deep Optimize',
     description:
       'Protect PDFs with AES-256 encryption, unlock password-protected files, or run server PDF optimization.',
     keywords: ['pdf', 'encrypt', 'password', 'lock', 'unlock', 'decrypt', 'ghostscript', 'qpdf', 'security'],
@@ -100,7 +100,7 @@ export const CLOUD_PRO_PHASE4_CATALOG: ToolConfig[] = [
         options: [
           { value: 'encrypt', label: 'Encrypt with AES-256 password' },
           { value: 'unlock', label: 'Unlock / strip password' },
-          { value: 'optimize', label: 'Structural / Ghostscript optimize' },
+          { value: 'optimize', label: 'Deep PDF optimization' },
         ],
       },
       {
@@ -124,7 +124,7 @@ export const CLOUD_PRO_PHASE4_CATALOG: ToolConfig[] = [
   },
   {
     id: 'ebook-convert-calibre',
-    name: 'Calibre Universal E-Book Converter',
+    name: 'Universal E-Book Converter',
     description:
       'Convert EPUB, MOBI, AZW3, CBZ, DOCX, HTML, and PDF cleanly across Kindle, EPUB, and print PDF formats.',
     keywords: ['calibre', 'mobi', 'azw3', 'epub', 'kindle', 'ebook', 'cbz', 'convert'],
@@ -165,14 +165,14 @@ export const CLOUD_PRO_PHASE4_CATALOG: ToolConfig[] = [
       },
     ],
     engineTarget: 'cloud-queue',
-    ctaLabel: 'Convert via Calibre',
+    ctaLabel: 'Convert e-book',
     cloudFallbackThresholdMB: { mobile: 0, desktop: 0 },
   },
   {
     id: 'archive-pro-7z',
     name: '7-Zip, RAR Extract & AES-256 Pack',
     description:
-      'Extract .7z and .rar archives or package AES-256 encrypted .7z containers using isolated server p7zip.',
+      'Extract .7z and .rar archives or create password-protected .7z archives.',
     keywords: ['7z', '7zip', 'rar', 'aes256', 'password archive', 'extract', 'compress'],
     domain: 'archives',
     acceptedInputs: [
@@ -219,9 +219,9 @@ export const CLOUD_PRO_PHASE4_CATALOG: ToolConfig[] = [
   },
   {
     id: 'tabular-polars-pro',
-    name: 'Polars Large Dataset Converter & Dedupe',
+    name: 'Large Dataset Converter & Dedupe',
     description:
-      'Process, merge, deduplicate, and cross-convert large CSV, TSV, Parquet, JSON, and XLSX files via out-of-core Polars.',
+      'Merge, deduplicate, and convert large CSV, TSV, Parquet, JSON, and Excel files.',
     keywords: ['polars', 'parquet', 'large csv', 'big data', 'merge', 'dedupe', 'xlsx'],
     domain: 'spreadsheets',
     acceptedInputs: [
@@ -263,14 +263,14 @@ export const CLOUD_PRO_PHASE4_CATALOG: ToolConfig[] = [
       },
     ],
     engineTarget: 'cloud-queue',
-    ctaLabel: 'Process with Polars',
+    ctaLabel: 'Process dataset',
     cloudFallbackThresholdMB: { mobile: 0, desktop: 0 },
   },
   {
     id: 'pro-image-raw-psd',
     name: 'Pro Image, HEIC, PSD & Camera RAW',
     description:
-      'Decode HEIC, Adobe PSD, TIFF, EPS, and high-res raster images into optimized PNG, JPEG, WebP, or TIFF via ImageMagick.',
+      'Convert iPhone HEIC, Photoshop PSD, TIFF, EPS, and high-res photos into PNG, JPEG, WebP, or TIFF.',
     keywords: ['heic', 'psd', 'raw', 'tiff', 'eps', 'imagemagick', 'photoshop', 'camera'],
     domain: 'images',
     acceptedInputs: [
@@ -322,7 +322,7 @@ export const CLOUD_PRO_PHASE4_CATALOG: ToolConfig[] = [
       },
     ],
     engineTarget: 'cloud-queue',
-    ctaLabel: 'Convert via ImageMagick',
+    ctaLabel: 'Convert images',
     cloudFallbackThresholdMB: { mobile: 0, desktop: 0 },
   },
 ];

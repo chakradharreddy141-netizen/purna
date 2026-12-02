@@ -10,8 +10,9 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { useRef, type DragEvent } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { StagedInputItem } from '@/lib/pipe-store';
+import { formatMimeChip, handleTabListKeyDown, useDropZoneDrag } from '@/lib/ui-a11y';
 import { formatBytes } from '@/lib/worker-client';
 
 interface ToolStagingZoneProps {
@@ -58,11 +59,18 @@ export function ToolStagingZone({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const slotAInputRef = useRef<HTMLInputElement | null>(null);
   const slotBInputRef = useRef<HTMLInputElement | null>(null);
+  const [dragSlot, setDragSlot] = useState<'A' | 'B' | null>(null);
 
-  const handleDropSingleOrMulti = (event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    void onAddFiles(event.dataTransfer.files);
-  };
+  const handleDroppedFiles = useCallback(
+    (files: FileList | null) => {
+      void onAddFiles(files);
+    },
+    [onAddFiles],
+  );
+  const { dragging, onDragEnter, onDragOver, onDragLeave, onDrop } = useDropZoneDrag(handleDroppedFiles);
+
+  const acceptedSummary = tool.acceptedInputs.slice(0, 6).map(formatMimeChip).join(', ');
+  const acceptedOverflow = tool.acceptedInputs.length > 6 ? ` +${tool.acceptedInputs.length - 6} more` : '';
 
   if (isDualSlot) {
     return (
@@ -72,7 +80,7 @@ export function ToolStagingZone({
           <button
             type="button"
             onClick={onSwapDualSlots}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap transition-colors hover:bg-[var(--bg-muted)]"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border px-3 text-xs font-medium whitespace-nowrap transition-colors hover:bg-[var(--bg-muted)] sm:min-h-[36px] sm:px-2.5"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border)',
@@ -94,15 +102,28 @@ export function ToolStagingZone({
             return (
               <div
                 key={slot}
-                onDragOver={(e) => e.preventDefault()}
+                onDragEnter={(e) => {
+                  e.preventDefault();
+                  setDragSlot(slot);
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (dragSlot !== slot) setDragSlot(slot);
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setDragSlot((prev) => (prev === slot ? null : prev));
+                  }
+                }}
                 onDrop={(e) => {
                   e.preventDefault();
+                  setDragSlot(null);
                   void onAssignSlotFile(slot, e.dataTransfer.files);
                 }}
-                className="flex flex-col gap-3 rounded-lg border p-4"
+                className="flex flex-col gap-3 rounded-lg border p-4 transition-colors"
                 style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border)',
+                  backgroundColor: dragSlot === slot ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                  borderColor: dragSlot === slot ? 'var(--accent)' : 'var(--border)',
                 }}
               >
                 <input
@@ -123,7 +144,7 @@ export function ToolStagingZone({
                   <button
                     type="button"
                     onClick={() => ref.current?.click()}
-                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded border px-2.5 text-xs font-medium whitespace-nowrap hover:bg-[var(--bg-muted)]"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded border px-3 text-xs font-medium whitespace-nowrap hover:bg-[var(--bg-muted)] sm:min-h-[34px] sm:px-2.5"
                     style={{
                       borderColor: 'var(--border)',
                       color: 'var(--ink-secondary)',
@@ -147,8 +168,12 @@ export function ToolStagingZone({
                         {item.name}
                       </p>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-[11px]" style={{ color: 'var(--ink-secondary)' }}>
-                          {item.detected.mime}
+                        <span
+                          className="font-mono text-[11px]"
+                          style={{ color: 'var(--ink-secondary)' }}
+                          title={item.detected.mime}
+                        >
+                          {formatMimeChip(item.detected.mime)}
                         </span>
                         <span className="font-mono text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
                           · {formatBytes(item.size)}
@@ -161,7 +186,7 @@ export function ToolStagingZone({
                               color: 'var(--accent)',
                             }}
                           >
-                            piped
+                            from previous step
                           </span>
                         )}
                       </div>
@@ -169,7 +194,7 @@ export function ToolStagingZone({
                     <button
                       type="button"
                       onClick={() => onClearSlotItem(slot)}
-                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded hover:bg-[var(--bg-surface)]"
+                      className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded hover:bg-[var(--bg-surface)]"
                       style={{ color: 'var(--ink-muted)' }}
                       aria-label={`Clear ${label}`}
                     >
@@ -201,12 +226,14 @@ export function ToolStagingZone({
 
   return (
     <section
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={handleDropSingleOrMulti}
-      className="space-y-4 rounded-lg border p-4 sm:p-5"
+      onDragEnter={onDragEnter}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      className="space-y-4 rounded-lg border p-4 transition-colors sm:p-5"
       style={{
-        backgroundColor: 'var(--bg-surface)',
-        borderColor: 'var(--border)',
+        backgroundColor: dragging ? 'var(--accent-soft)' : 'var(--bg-surface)',
+        borderColor: dragging ? 'var(--accent)' : 'var(--border)',
       }}
     >
       <input
@@ -222,32 +249,35 @@ export function ToolStagingZone({
       />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div
-          role="tablist"
-          aria-label="Input mode"
-          className="flex items-center gap-1 rounded-md border p-0.5"
-          style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-muted)' }}
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={inputMode === 'files'}
-            onClick={() => onInputModeChange('files')}
-            className="min-h-[34px] rounded px-3 text-xs font-medium whitespace-nowrap transition-colors"
-            style={{
-              backgroundColor: inputMode === 'files' ? 'var(--bg-surface)' : 'transparent',
-              color: inputMode === 'files' ? 'var(--ink-primary)' : 'var(--ink-muted)',
-            }}
+        {tool.supportsRawTextInput ? (
+          <div
+            role="tablist"
+            aria-label="Input mode"
+            onKeyDown={handleTabListKeyDown}
+            className="flex items-center gap-1 rounded-md border p-0.5"
+            style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-muted)' }}
           >
-            Upload file{tool.inputSlots.max > 1 ? 's' : ''}
-          </button>
-          {tool.supportsRawTextInput && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={inputMode === 'files'}
+              tabIndex={inputMode === 'files' ? 0 : -1}
+              onClick={() => onInputModeChange('files')}
+              className="min-h-[40px] rounded px-3 text-xs font-medium whitespace-nowrap transition-colors sm:min-h-[34px]"
+              style={{
+                backgroundColor: inputMode === 'files' ? 'var(--bg-surface)' : 'transparent',
+                color: inputMode === 'files' ? 'var(--ink-primary)' : 'var(--ink-muted)',
+              }}
+            >
+              Upload file{tool.inputSlots.max > 1 ? 's' : ''}
+            </button>
             <button
               type="button"
               role="tab"
               aria-selected={inputMode === 'paste'}
+              tabIndex={inputMode === 'paste' ? 0 : -1}
               onClick={() => onInputModeChange('paste')}
-              className="min-h-[34px] rounded px-3 text-xs font-medium whitespace-nowrap transition-colors"
+              className="min-h-[40px] rounded px-3 text-xs font-medium whitespace-nowrap transition-colors sm:min-h-[34px]"
               style={{
                 backgroundColor: inputMode === 'paste' ? 'var(--bg-surface)' : 'transparent',
                 color: inputMode === 'paste' ? 'var(--ink-primary)' : 'var(--ink-muted)',
@@ -255,13 +285,19 @@ export function ToolStagingZone({
             >
               Paste text
             </button>
-          )}
-        </div>
+          </div>
+        ) : (
+          <h2 className="font-display text-sm font-semibold" style={{ color: 'var(--ink-primary)' }}>
+            {tool.inputSlots.max > 1
+              ? `Input files (${stagedItems.length} staged, max ${tool.inputSlots.max})`
+              : 'Input file'}
+          </h2>
+        )}
 
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border px-3 text-xs font-medium whitespace-nowrap hover:bg-[var(--bg-muted)]"
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border px-3 text-xs font-medium whitespace-nowrap hover:bg-[var(--bg-muted)] sm:min-h-[36px]"
           style={{
             borderColor: 'var(--border)',
             color: 'var(--ink-primary)',
@@ -300,16 +336,27 @@ export function ToolStagingZone({
           }}
           className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-md border border-dashed px-4 py-10 text-center transition-colors hover:border-[var(--accent)]"
           style={{
-            borderColor: 'var(--border-strong)',
-            backgroundColor: 'var(--bg-canvas)',
+            borderColor: dragging ? 'var(--accent)' : 'var(--border-strong)',
+            backgroundColor: dragging ? 'var(--accent-soft)' : 'var(--bg-canvas)',
           }}
         >
-          <FileText className="h-5 w-5" style={{ color: 'var(--ink-muted)' }} aria-hidden="true" />
+          <FileText
+            className="h-5 w-5"
+            style={{ color: dragging ? 'var(--accent)' : 'var(--ink-muted)' }}
+            aria-hidden="true"
+          />
           <p className="text-sm font-medium" style={{ color: 'var(--ink-primary)' }}>
-            Drop {tool.inputSlots.max > 1 ? `up to ${tool.inputSlots.max} files` : 'a file'} here or click to browse
+            {dragging
+              ? 'Release to add files here'
+              : `Drop ${tool.inputSlots.max > 1 ? `up to ${tool.inputSlots.max} files` : 'a file'} here or click to browse`}
           </p>
-          <p className="font-mono text-xs" style={{ color: 'var(--ink-muted)' }}>
-            Accepted: {tool.acceptedInputs.join(', ')}
+          <p
+            className="font-mono text-xs"
+            style={{ color: 'var(--ink-muted)' }}
+            title={tool.acceptedInputs.join(', ')}
+          >
+            Accepted: {acceptedSummary}
+            {acceptedOverflow}
           </p>
         </div>
       ) : (
@@ -334,8 +381,9 @@ export function ToolStagingZone({
                       backgroundColor: 'var(--bg-surface)',
                       color: 'var(--ink-secondary)',
                     }}
+                    title={item.detected.mime}
                   >
-                    {item.detected.mime}
+                    {formatMimeChip(item.detected.mime)}
                   </span>
                   <span className="font-mono text-xs tabular-nums" style={{ color: 'var(--ink-muted)' }}>
                     {formatBytes(item.size)}
@@ -348,7 +396,7 @@ export function ToolStagingZone({
                         color: 'var(--accent)',
                       }}
                     >
-                      piped in memory
+                      From previous step
                     </span>
                   )}
                 </div>
@@ -360,7 +408,7 @@ export function ToolStagingZone({
                   >
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>
-                      Extension mismatch: declared .{item.detected.declaredExtension}, detected .{item.detected.extension}
+                      File extension (.{item.detected.declaredExtension}) looks like .{item.detected.extension}
                     </span>
                   </p>
                 )}
@@ -373,7 +421,7 @@ export function ToolStagingZone({
                       type="button"
                       onClick={() => onMoveItem(idx, -1)}
                       disabled={idx === 0}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded border disabled:opacity-30"
+                      className="inline-flex h-10 w-10 items-center justify-center rounded border disabled:opacity-35 sm:h-9 sm:w-9"
                       style={{
                         backgroundColor: 'var(--bg-surface)',
                         borderColor: 'var(--border)',
@@ -387,7 +435,7 @@ export function ToolStagingZone({
                       type="button"
                       onClick={() => onMoveItem(idx, 1)}
                       disabled={idx === stagedItems.length - 1}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded border disabled:opacity-30"
+                      className="inline-flex h-10 w-10 items-center justify-center rounded border disabled:opacity-35 sm:h-9 sm:w-9"
                       style={{
                         backgroundColor: 'var(--bg-surface)',
                         borderColor: 'var(--border)',
@@ -402,7 +450,7 @@ export function ToolStagingZone({
                 <button
                   type="button"
                   onClick={() => onRemoveItem(item.id)}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded hover:bg-[var(--bg-surface)]"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded hover:bg-[var(--bg-surface)] sm:h-9 sm:w-9"
                   style={{ color: 'var(--ink-muted)' }}
                   aria-label={`Remove ${item.name}`}
                 >

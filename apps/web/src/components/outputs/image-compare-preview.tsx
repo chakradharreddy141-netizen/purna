@@ -54,8 +54,8 @@ export function ImageComparePreview({
         className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 text-xs"
         style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-muted)' }}
       >
-        <span className="font-mono" style={{ color: 'var(--ink-secondary)' }}>
-          Engine: {data.engineUsed}
+        <span className="font-medium" style={{ color: 'var(--ink-secondary)' }}>
+          {isSingleImageOutput ? 'Before & After preview' : 'Processed preview'}
         </span>
         <span className="font-mono tabular-nums" style={{ color: 'var(--ink-muted)' }}>
           {data.items.length} {data.items.length === 1 ? 'image' : 'images'}

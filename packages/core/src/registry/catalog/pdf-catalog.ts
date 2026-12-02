@@ -32,7 +32,7 @@ export const PDF_PHASE2B_CATALOG: ToolConfig[] = [
   {
     id: 'pdf-extract-images',
     name: 'Extract Embedded PDF Images',
-    description: 'Scan PDF XObject streams and extract embedded JPEG and raster PNG images directly as PNG/JPG or ZIP.',
+    description: 'Extract all photos and images embedded inside a PDF as PNG, JPG, or ZIP.',
     keywords: ['pdf', 'extract', 'images', 'photos', 'pictures', 'xobject', 'unpack'],
     domain: 'pdf',
     acceptedInputs: ['application/pdf'],
@@ -241,7 +241,7 @@ export const PDF_PHASE2B_CATALOG: ToolConfig[] = [
   {
     id: 'pdf-redact-sanitize',
     name: 'Irreversible PDF Redactor & Sanitizer',
-    description: 'Black out sensitive coordinates via permanent page rasterization and scrub hidden metadata.',
+    description: 'Permanently black out sensitive areas on pages and remove hidden document details.',
     keywords: ['pdf', 'redact', 'blackout', 'sanitize', 'privacy', 'clean', 'erase'],
     domain: 'pdf',
     acceptedInputs: ['application/pdf'],

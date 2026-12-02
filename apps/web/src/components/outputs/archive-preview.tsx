@@ -69,7 +69,7 @@ export function ArchivePreview({
                   type="button"
                   disabled={extractingPath === entry.path}
                   onClick={() => void handleExtract(entry.path)}
-                  className="inline-flex min-h-[28px] items-center gap-1 rounded border px-2 text-[11px] font-medium whitespace-nowrap hover:border-[var(--accent)]"
+                  className="inline-flex min-h-[40px] items-center gap-1 rounded border px-2.5 text-[11px] font-medium whitespace-nowrap hover:border-[var(--accent)] sm:min-h-[32px] sm:px-2"
                   style={{
                     backgroundColor: 'var(--bg-canvas)',
                     borderColor: 'var(--border)',

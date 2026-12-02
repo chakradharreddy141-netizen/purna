@@ -326,7 +326,7 @@ export const MEDIA_AI_PHASE3_CATALOG: ToolConfig[] = [
         defaultValue: 'reencode',
         options: [
           { value: 'reencode', label: 'Frame-accurate re-encode' },
-          { value: 'copy', label: 'Fast stream copy (keyframes)' },
+          { value: 'copy', label: 'Fast lossless cut' },
         ],
       },
       {
@@ -610,9 +610,9 @@ export const MEDIA_AI_PHASE3_CATALOG: ToolConfig[] = [
         label: 'Subtitle action',
         defaultValue: 'mux-soft',
         options: [
-          { value: 'mux-soft', label: 'Mux soft subtitle track (mov_text in MP4)' },
-          { value: 'burn', label: 'Overlay / hardcode timed caption box (requires subtitle + FFmpeg draw)' },
-          { value: 'extract-srt', label: 'Extract embedded subtitle stream (.srt)' },
+          { value: 'mux-soft', label: 'Attach selectable subtitle track' },
+          { value: 'burn', label: 'Burn subtitles directly into video' },
+          { value: 'extract-srt', label: 'Extract subtitles from video (.srt)' },
         ],
       },
     ],
@@ -622,9 +622,9 @@ export const MEDIA_AI_PHASE3_CATALOG: ToolConfig[] = [
   },
   {
     id: 'ocr-extract',
-    name: 'Local OCR Text & Document Extractor',
+    name: 'Extract Text from Images & PDFs (OCR)',
     description:
-      'Run private local Tesseract Wasm OCR on screenshots, scans, and PDFs to extract clean text, Markdown, or JSON word boxes.',
+      'Extract searchable text, Markdown, or structured data from screenshots, scans, and PDFs privately on your device.',
     keywords: ['ocr', 'tesseract', 'image to text', 'scan', 'pdf ocr', 'extract text', 'screenshot'],
     domain: 'ai',
     acceptedInputs: ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/tiff', 'application/pdf'],
@@ -670,7 +670,7 @@ export const MEDIA_AI_PHASE3_CATALOG: ToolConfig[] = [
       },
     ],
     engineTarget: 'wasm-worker',
-    ctaLabel: 'Extract text via OCR',
+    ctaLabel: 'Extract text',
     cloudFallbackThresholdMB: { mobile: 25, desktop: 100 },
   },
 ];

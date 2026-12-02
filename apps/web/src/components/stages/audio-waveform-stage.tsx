@@ -196,8 +196,8 @@ export function AudioWaveformStage({
       </div>
 
       {decodeError ? (
-        <p className="font-mono text-xs" style={{ color: 'var(--ink-muted)' }}>
-          Waveform unavailable for this codec ({decodeError}); numeric trim sliders still run via FFmpeg.
+        <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+          Waveform preview unavailable for this audio format; numeric trim sliders still work.
         </p>
       ) : (
         <div

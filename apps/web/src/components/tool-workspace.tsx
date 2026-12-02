@@ -2,12 +2,10 @@
 
 import {
   buildDefaultParams,
-  CLOUD_TOOL_QUEUES,
-  resolveToolTier,
   type ToolConfig,
   type WorkerInputPayload,
 } from '@purna/core';
-import { AlertTriangle, ArrowLeft, Play, Square } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Download, Play, Square } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -16,13 +14,20 @@ import { PrivacyBadge } from '@/components/privacy-badge';
 import type { PdfPageOp } from '@/components/stages/pdf-pages-stage';
 import { OutputRenderer } from '@/components/workspace/output-renderer';
 import { ToolStagingZone } from '@/components/workspace/tool-staging-zone';
-import { useToolExecution } from '@/hooks/use-tool-execution';
+import { isLivePreviewSupported, useToolExecution } from '@/hooks/use-tool-execution';
 import {
   fileToStagedItem,
   rawTextToStagedItem,
   usePipeStore,
   type StagedInputItem,
 } from '@/lib/pipe-store';
+import { handleTabListKeyDown } from '@/lib/ui-a11y';
+import { downloadArtifact } from '@/lib/worker-client';
+
+const PdfDocumentsStage = dynamic(
+  () => import('@/components/stages/pdf-documents-stage').then((m) => m.PdfDocumentsStage),
+  { ssr: false },
+);
 
 const PdfPagesStage = dynamic(
   () => import('@/components/stages/pdf-pages-stage').then((m) => m.PdfPagesStage),
@@ -58,7 +63,11 @@ function toWorkerInputPayload(item: StagedInputItem): WorkerInputPayload {
 }
 
 export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
-  const { peekStagedForTool, clearStagedForTool, recordCompletedStep } = usePipeStore();
+  const { peekStagedForTool, clearStagedForTool, recordCompletedStep, recordRecentTool } = usePipeStore();
+
+  useEffect(() => {
+    recordRecentTool(tool.id);
+  }, [tool.id, recordRecentTool]);
 
   const [initialConsumed] = useState<StagedInputItem[]>(
     () => peekStagedForTool(tool.id) ?? [],
@@ -90,6 +99,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
   const [params, setParams] = useState<Record<string, unknown>>(() =>
     buildDefaultParams(tool),
   );
+  const [livePreviewEnabled, setLivePreviewEnabled] = useState(true);
 
   const totalBytes = useMemo(() => {
     if (isDualSlot) {
@@ -132,6 +142,8 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
 
   const {
     running,
+    previewUpdating,
+    completedSignature,
     progress,
     errorMsg,
     setErrorMsg,
@@ -147,6 +159,8 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
     executionRoute,
     privacyStatus,
     handleRun,
+    runPreview,
+    clearOutputs,
     handleCancel,
     handleSelectiveArchiveExtract,
   } = useToolExecution({
@@ -265,6 +279,33 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
     rawPasteText,
   ]);
 
+  const runBlockedReason = useMemo(() => {
+    if (running || canRun) return null;
+    if (isDualSlot) {
+      const hasA = Boolean(slotAItem || slotAText.length > 0);
+      const hasB = Boolean(slotBItem || slotBText.length > 0);
+      if (!hasA && !hasB) return 'Add files or paste text into both inputs to compare.';
+      return !hasA ? 'Add or paste the first input to compare.' : 'Add or paste the second input to compare.';
+    }
+    if (tool.inputSlots.min > 1) {
+      return `Stage at least ${tool.inputSlots.min} files (${stagedItems.length}/${tool.inputSlots.min} ready).`;
+    }
+    return tool.supportsRawTextInput
+      ? 'Drop a file or paste input text to continue.'
+      : 'Drop or browse a file to continue.';
+  }, [
+    running,
+    canRun,
+    isDualSlot,
+    slotAItem,
+    slotAText,
+    slotBItem,
+    slotBText,
+    tool.inputSlots.min,
+    tool.supportsRawTextInput,
+    stagedItems.length,
+  ]);
+
   const firstPdfBytes =
     tool.interactiveMode === 'pdf-pages' && stagedItems[0]?.detected.mime === 'application/pdf'
       ? stagedItems[0].bytes
@@ -280,8 +321,74 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
       ? stagedItems[0]
       : undefined;
 
+  const autoPreviewSupported = isLivePreviewSupported(tool, executionRoute, totalBytes);
+
+  const currentSignature = useMemo(
+    () =>
+      JSON.stringify({
+        isDualSlot,
+        a: slotAItem?.id ?? null,
+        b: slotBItem?.id ?? null,
+        ta: slotAText,
+        tb: slotBText,
+        ids: stagedItems.map((item) => item.id),
+        paste: rawPasteText,
+        params,
+      }),
+    [isDualSlot, slotAItem?.id, slotBItem?.id, slotAText, slotBText, stagedItems, rawPasteText, params],
+  );
+
+  useEffect(() => {
+    if (!canRun) {
+      if (totalBytes === 0 && stagedItems.length === 0 && !rawPasteText && !slotAText && !slotBText) {
+        clearOutputs();
+      }
+      return;
+    }
+    if (!livePreviewEnabled || !autoPreviewSupported) return;
+    if (completedSignature === currentSignature) return;
+
+    const timer = window.setTimeout(() => {
+      void runPreview(currentSignature);
+    }, 320);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    canRun,
+    totalBytes,
+    stagedItems.length,
+    rawPasteText,
+    slotAText,
+    slotBText,
+    livePreviewEnabled,
+    autoPreviewSupported,
+    completedSignature,
+    currentSignature,
+    runPreview,
+    clearOutputs,
+  ]);
+
+  const hasFreshOutput = outputs.length > 0 && completedSignature === currentSignature;
+
+  const primaryCtaLabel = hasFreshOutput
+    ? outputs.length === 1
+      ? `Export ${outputs[0]!.filename}`
+      : `Export ${outputs.length} files`
+    : tool.ctaLabel;
+
+  const handlePrimaryAction = () => {
+    if (hasFreshOutput) {
+      recordCompletedStep(tool.id, tool.name, params);
+      for (const out of outputs) {
+        downloadArtifact(out);
+      }
+      return;
+    }
+    void handleRun(currentSignature);
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-24 md:pb-0">
       <div
         className="flex flex-col gap-3 border-b pb-5 sm:flex-row sm:items-end sm:justify-between"
         style={{ borderColor: 'var(--border)' }}
@@ -289,7 +396,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
         <div className="space-y-1.5">
           <Link
             href="/"
-            className="inline-flex items-center gap-1.5 text-xs font-medium transition-colors hover:underline"
+            className="inline-flex min-h-[36px] items-center gap-1.5 py-1 text-xs font-medium transition-colors hover:underline"
             style={{ color: 'var(--ink-muted)' }}
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -302,18 +409,6 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span
-            className="rounded border px-2 py-0.5 font-mono text-[11px] font-medium uppercase tracking-wide"
-            style={{
-              backgroundColor:
-                resolveToolTier(tool) === 'core' ? 'var(--accent-soft)' : 'var(--bg-muted)',
-              color: resolveToolTier(tool) === 'core' ? 'var(--accent)' : 'var(--ink-muted)',
-              borderColor: 'var(--border)',
-            }}
-            data-testid="tool-tier-badge"
-          >
-            {resolveToolTier(tool) === 'core' ? 'Core' : 'Beta'}
-          </span>
           <PrivacyBadge status={privacyStatus} />
         </div>
       </div>
@@ -340,6 +435,14 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
             onSetSlotText={(slot, text) => (slot === 'A' ? setSlotAText(text) : setSlotBText(text))}
             onSwapDualSlots={swapDualSlots}
           />
+
+          {tool.id === 'pdf-merge' && stagedItems.length > 0 && (
+            <PdfDocumentsStage
+              items={stagedItems}
+              onMoveItem={moveItem}
+              onRemoveItem={removeItem}
+            />
+          )}
 
           {firstPdfBytes && (
             <PdfPagesStage pdfBytes={firstPdfBytes} onChange={handlePdfPagesChange} />
@@ -385,7 +488,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
                   data-testid="force-local-override-btn"
                   aria-pressed={forceLocalOverride}
                   onClick={() => setForceLocalOverride((v) => !v)}
-                  className="inline-flex min-h-[34px] items-center rounded-md border px-3 text-xs font-medium whitespace-nowrap"
+                  className="inline-flex min-h-[40px] items-center rounded-md border px-3 text-xs font-medium whitespace-nowrap sm:min-h-[34px]"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
                     borderColor: 'var(--border)',
@@ -464,10 +567,24 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
             </div>
           )}
 
+          {previewUpdating && outputs.length === 0 && (
+            <div
+              className="rounded-lg border px-4 py-4 text-xs"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--ink-muted)',
+              }}
+            >
+              Generating live preview...
+            </div>
+          )}
+
           <OutputRenderer
             outputs={outputs}
             durationMs={durationMs}
             toolId={tool.id}
+            previewUpdating={previewUpdating}
             onSelectiveArchiveExtract={handleSelectiveArchiveExtract}
           />
         </div>
@@ -481,19 +598,30 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
               boxShadow: 'var(--shadow-subtle)',
             }}
           >
-            <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: 'var(--border)' }}>
-              <h2 className="font-display text-sm font-semibold">Parameters</h2>
-              <span className="font-mono text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                {executionRoute === 'cloud'
-                  ? `cloud (${CLOUD_TOOL_QUEUES[tool.id] ?? 'queue'})`
-                  : 'local wasm'}
-              </span>
+            <div className="flex items-center justify-between gap-2 border-b pb-3" style={{ borderColor: 'var(--border)' }}>
+              <h2 className="font-display text-sm font-semibold">Options</h2>
+              {tool.engineTarget === 'wasm-worker' && (tool.domain === 'images' || tool.domain === 'pdf' || tool.domain === 'dev-text' || tool.domain === 'docs') ? (
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs" style={{ color: 'var(--ink-secondary)' }}>
+                  <input
+                    type="checkbox"
+                    checked={livePreviewEnabled}
+                    onChange={(e) => setLivePreviewEnabled(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded accent-[var(--accent)]"
+                  />
+                  <span>Live preview</span>
+                </label>
+              ) : (
+                <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                  {executionRoute === 'cloud' ? 'Cloud' : 'On device'}
+                </span>
+              )}
             </div>
 
             {tool.engineTarget === 'hybrid' && hasCloudBackend && (
               <div
                 role="tablist"
-                aria-label="Execution engine"
+                aria-label="Processing mode"
+                onKeyDown={handleTabListKeyDown}
                 className="flex items-center justify-between gap-2 rounded-md border p-1 text-xs"
                 style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-muted)' }}
                 data-testid="execution-route-toggle"
@@ -502,36 +630,38 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
                   type="button"
                   role="tab"
                   aria-selected={executionRoute === 'local'}
+                  tabIndex={executionRoute === 'local' ? 0 : -1}
                   onClick={() => {
                     setPreferCloudForHybrid(false);
                     if (guardrailDecision.exceedsRecommendedLimit && guardrailDecision.canOverrideLocally) {
                       setForceLocalOverride(true);
                     }
                   }}
-                  className="min-h-[32px] flex-1 rounded px-2 font-medium transition-colors"
+                  className="min-h-[40px] flex-1 rounded px-2 font-medium transition-colors sm:min-h-[34px]"
                   style={{
                     backgroundColor: executionRoute === 'local' ? 'var(--bg-surface)' : 'transparent',
                     color: executionRoute === 'local' ? 'var(--ink-primary)' : 'var(--ink-muted)',
                   }}
                 >
-                  Local Wasm
+                  On device
                 </button>
                 <button
                   type="button"
                   role="tab"
                   aria-selected={executionRoute === 'cloud'}
+                  tabIndex={executionRoute === 'cloud' ? 0 : -1}
                   data-testid="switch-cloud-worker-btn"
                   onClick={() => {
                     setForceLocalOverride(false);
                     setPreferCloudForHybrid(true);
                   }}
-                  className="min-h-[32px] flex-1 rounded px-2 font-medium transition-colors"
+                  className="min-h-[40px] flex-1 rounded px-2 font-medium transition-colors sm:min-h-[34px]"
                   style={{
                     backgroundColor: executionRoute === 'cloud' ? 'var(--bg-surface)' : 'transparent',
                     color: executionRoute === 'cloud' ? 'var(--ink-primary)' : 'var(--ink-muted)',
                   }}
                 >
-                  Cloud Worker
+                  Cloud
                 </button>
               </div>
             )}
@@ -542,7 +672,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
               onChange={handleParamChange}
             />
 
-            <div className="pt-2">
+            <div className="hidden pt-2 md:block">
               {running ? (
                 <button
                   type="button"
@@ -555,27 +685,87 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
                   }}
                 >
                   <Square className="h-4 w-4" aria-hidden="true" />
-                  <span>Cancel job</span>
+                  <span>Cancel</span>
                 </button>
               ) : (
-                <button
-                  type="button"
-                  disabled={!canRun}
-                  onClick={() => void handleRun()}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md px-4 text-sm font-medium whitespace-nowrap transition-opacity disabled:cursor-not-allowed disabled:opacity-45"
-                  style={{
-                    backgroundColor: 'var(--accent)',
-                    color: 'var(--accent-ink)',
-                  }}
-                  data-testid="run-tool-button"
-                >
-                  <Play className="h-4 w-4" aria-hidden="true" />
-                  <span>{tool.ctaLabel}</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={!canRun}
+                    onClick={handlePrimaryAction}
+                    className="btn-primary inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md px-4 text-sm font-medium whitespace-nowrap"
+                    data-testid="run-tool-button"
+                  >
+                    {hasFreshOutput ? (
+                      <Download className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Play className="h-4 w-4" aria-hidden="true" />
+                    )}
+                    <span>{primaryCtaLabel}</span>
+                  </button>
+                  {runBlockedReason && (
+                    <p className="mt-2 text-center text-xs" style={{ color: 'var(--ink-muted)' }}>
+                      {runBlockedReason}
+                    </p>
+                  )}
+                </>
               )}
             </div>
           </div>
         </aside>
+      </div>
+
+      {/* Sticky single-hand action bar on phone viewports */}
+      <div
+        className="fixed inset-x-0 bottom-0 z-20 border-t px-4 py-3 backdrop-blur-sm md:hidden"
+        style={{
+          backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 94%, transparent)',
+          borderColor: 'var(--border)',
+        }}
+      >
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="truncate text-xs font-medium" style={{ color: 'var(--ink-primary)' }}>
+              {running
+                ? progress?.message || 'Processing...'
+                : previewUpdating
+                  ? 'Updating live preview...'
+                  : hasFreshOutput
+                    ? 'Live preview ready to export'
+                    : runBlockedReason || `${stagedItems.length || (isDualSlot ? 2 : 1)} ready`}
+            </p>
+          </div>
+          {running ? (
+            <button
+              type="button"
+              onClick={() => void handleCancel()}
+              className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-md border px-4 text-xs font-medium whitespace-nowrap"
+              style={{
+                backgroundColor: 'var(--status-danger-bg)',
+                color: 'var(--status-danger-ink)',
+                borderColor: 'var(--border)',
+              }}
+            >
+              <Square className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Cancel</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!canRun}
+              onClick={handlePrimaryAction}
+              className="btn-primary inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-md px-4 text-xs font-medium whitespace-nowrap"
+              data-testid="mobile-run-tool-button"
+            >
+              {hasFreshOutput ? (
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{primaryCtaLabel}</span>
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

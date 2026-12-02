@@ -27,7 +27,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2.5 px-4 sm:gap-3 sm:px-6">
           <Link
             href="/"
-            className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-md py-1"
+            className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-md py-1 sm:min-h-[36px]"
           >
             <svg
               width="24"
@@ -98,9 +98,10 @@ export function AppShell({ children }: { children: ReactNode }) {
               }}
               aria-label="Open command palette"
             >
-              <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-                <Search className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">Search tools...</span>
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="sm:hidden">Search</span>
+                <span className="hidden truncate sm:inline">Search tools...</span>
               </span>
               <kbd
                 className="hidden sm:inline-block rounded border px-1.5 py-0.5 font-mono text-[10px]"
@@ -147,8 +148,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           className="mx-auto flex max-w-6xl flex-col gap-1 px-4 py-4 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-6"
           style={{ color: 'var(--ink-muted)' }}
         >
-          <span>Purna Workbench · Local-first file architecture</span>
-          <span className="font-mono">Local-First Suite · Optional Hybrid Cloud · Offline PWA</span>
+          <span>Purna · Private file workspace</span>
+          <span className="font-mono">On-device tools · Offline ready</span>
         </div>
       </footer>
     </div>

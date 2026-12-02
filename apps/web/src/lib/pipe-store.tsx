@@ -33,6 +33,64 @@ const THEME_KEY = 'purna-theme';
 const themeListeners = new Set<() => void>();
 let memoryTheme: ThemeMode | null = null;
 
+const RECENT_TOOLS_KEY = 'purna-recent-tools';
+const MAX_RECENT_TOOLS = 6;
+const EMPTY_RECENT: string[] = [];
+const recentListeners = new Set<() => void>();
+let memoryRecent: string[] = EMPTY_RECENT;
+let cachedRecentRaw: string | null = null;
+let cachedRecentList: string[] = EMPTY_RECENT;
+
+function readRecentSnapshot(): string[] {
+  if (typeof window === 'undefined') return EMPTY_RECENT;
+  try {
+    const raw = window.localStorage.getItem(RECENT_TOOLS_KEY);
+    if (raw === cachedRecentRaw) return cachedRecentList;
+    cachedRecentRaw = raw;
+    if (!raw) {
+      cachedRecentList = EMPTY_RECENT;
+      return EMPTY_RECENT;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    cachedRecentList = Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string').slice(0, MAX_RECENT_TOOLS)
+      : EMPTY_RECENT;
+    return cachedRecentList;
+  } catch {
+    return memoryRecent;
+  }
+}
+
+function subscribeRecent(listener: () => void): () => void {
+  recentListeners.add(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === RECENT_TOOLS_KEY) listener();
+  };
+  window.addEventListener('storage', onStorage);
+  return () => {
+    recentListeners.delete(listener);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+function writeRecentTool(toolId: string): void {
+  const current = readRecentSnapshot();
+  if (current[0] === toolId) return;
+  const next = [toolId, ...current.filter((id) => id !== toolId)].slice(0, MAX_RECENT_TOOLS);
+  memoryRecent = next;
+  const serialized = JSON.stringify(next);
+  cachedRecentRaw = serialized;
+  cachedRecentList = next;
+  try {
+    window.localStorage.setItem(RECENT_TOOLS_KEY, serialized);
+  } catch {
+    // Ignore restricted storage errors (e.g. private browsing / blocked storage)
+  }
+  for (const listener of recentListeners) {
+    listener();
+  }
+}
+
 function readThemeSnapshot(): ThemeMode {
   if (typeof window === 'undefined') return 'light';
   try {
@@ -93,6 +151,8 @@ interface PipeContextValue {
   sessionChain: RecordedChainStep[];
   recordCompletedStep: (toolId: string, label: string, params: Record<string, unknown>) => void;
   resetSessionChain: () => void;
+  recentToolIds: string[];
+  recordRecentTool: (toolId: string) => void;
 }
 
 const PipeContext = createContext<PipeContextValue | null>(null);
@@ -156,6 +216,11 @@ export function PipeProvider({ children }: { children: ReactNode }) {
     readThemeSnapshot,
     () => 'light',
   );
+  const recentToolIds = useSyncExternalStore<string[]>(
+    subscribeRecent,
+    readRecentSnapshot,
+    () => EMPTY_RECENT,
+  );
   const [commandOpen, setCommandOpen] = useState(false);
   const [pipeNonce, setPipeNonce] = useState(0);
   const [sessionChain, setSessionChain] = useState<RecordedChainStep[]>([]);
@@ -213,6 +278,10 @@ export function PipeProvider({ children }: { children: ReactNode }) {
     setSessionChain([]);
   }, []);
 
+  const recordRecentTool = useCallback((toolId: string) => {
+    writeRecentTool(toolId);
+  }, []);
+
   const value = useMemo<PipeContextValue>(
     () => ({
       theme,
@@ -226,6 +295,8 @@ export function PipeProvider({ children }: { children: ReactNode }) {
       sessionChain,
       recordCompletedStep,
       resetSessionChain,
+      recentToolIds,
+      recordRecentTool,
     }),
     [
       theme,
@@ -238,6 +309,8 @@ export function PipeProvider({ children }: { children: ReactNode }) {
       sessionChain,
       recordCompletedStep,
       resetSessionChain,
+      recentToolIds,
+      recordRecentTool,
     ],
   );
 

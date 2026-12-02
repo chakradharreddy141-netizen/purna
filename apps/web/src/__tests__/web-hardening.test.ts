@@ -607,4 +607,56 @@ describe('Purna Web Hardening, Security & Resilience', () => {
 
     await expect(p1).rejects.toSatisfy((err: unknown) => isJobCancelledError(err));
   });
+
+  it('formats concise MIME chips, human domain labels, live-preview gating, and roving tablist navigation', async () => {
+    const { formatDomainLabel, formatMimeChip, handleTabListKeyDown } = await import('@/lib/ui-a11y');
+    const { isLivePreviewSupported } = await import('@/hooks/use-tool-execution');
+
+    expect(formatMimeChip('application/pdf')).toBe('PDF');
+    expect(
+      formatMimeChip('application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+    ).toBe('DOCX');
+    expect(formatMimeChip('application/json')).toBe('JSON');
+    expect(formatMimeChip('application/gzip')).toBe('GZ');
+    expect(formatMimeChip('font/woff2')).toBe('WOFF2');
+    expect(formatMimeChip('*/*')).toBe('Any file');
+    expect(formatDomainLabel('dev-text')).toBe('Text & Data');
+    expect(formatDomainLabel('pdf')).toBe('PDF');
+
+    expect(isLivePreviewSupported({ id: 'pdf-merge', domain: 'pdf', engineTarget: 'wasm-worker' }, 'local', 1024)).toBe(true);
+    expect(isLivePreviewSupported({ id: 'pdf-to-office-pro', domain: 'pdf', engineTarget: 'cloud-queue' }, 'local', 1024)).toBe(false);
+    expect(isLivePreviewSupported({ id: 'pdf-merge', domain: 'pdf', engineTarget: 'wasm-worker' }, 'cloud', 1024)).toBe(false);
+    expect(isLivePreviewSupported({ id: 'video-compress', domain: 'video', engineTarget: 'wasm-worker' }, 'local', 1024)).toBe(false);
+
+    const tabs = [
+      { focus: vi.fn(), click: vi.fn() },
+      { focus: vi.fn(), click: vi.fn() },
+      { focus: vi.fn(), click: vi.fn() },
+    ];
+    vi.stubGlobal('document', { activeElement: tabs[0] });
+
+    const container = {
+      querySelectorAll: () => tabs,
+    } as unknown as HTMLElement;
+
+    const preventDefault = vi.fn();
+    handleTabListKeyDown({
+      key: 'ArrowRight',
+      currentTarget: container,
+      preventDefault,
+    } as unknown as React.KeyboardEvent<HTMLElement>);
+
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(tabs[1]!.focus).toHaveBeenCalledTimes(1);
+    expect(tabs[1]!.click).toHaveBeenCalledTimes(1);
+
+    vi.stubGlobal('document', { activeElement: tabs[0] });
+    handleTabListKeyDown({
+      key: 'ArrowLeft',
+      currentTarget: container,
+      preventDefault,
+    } as unknown as React.KeyboardEvent<HTMLElement>);
+    expect(tabs[2]!.focus).toHaveBeenCalledTimes(1);
+    expect(tabs[2]!.click).toHaveBeenCalledTimes(1);
+  });
 });

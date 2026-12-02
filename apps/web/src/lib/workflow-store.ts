@@ -136,7 +136,7 @@ export function getSupabaseSyncStatus(): {
   }
   return {
     configured: false,
-    hint: 'Local IndexedDB storage active. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY (with infra/supabase/workflows.sql) for optional cross-device recipe sync.',
+    hint: 'Recipes stay private in your browser (IndexedDB). Optional cloud sync is disabled in local-only mode.',
   };
 }
 

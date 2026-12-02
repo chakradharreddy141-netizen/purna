@@ -2,6 +2,7 @@
 
 import { ArrowLeft, ArrowRight, RotateCw, Trash2, Undo2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { renderPdfThumbnails } from '@/lib/pdf-thumbnails';
 
 export interface PdfPageOp {
   index: number;
@@ -29,54 +30,21 @@ export function PdfPagesStage({ pdfBytes, onChange }: PdfPagesStageProps) {
   useEffect(() => {
     let cancelled = false;
 
-    async function renderThumbnails() {
+    async function loadThumbnails() {
       try {
-        const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-        pdfjs.GlobalWorkerOptions.workerSrc = '/wasm/pdf/pdf.worker.min.mjs';
-        const loadingTask = pdfjs.getDocument({ data: new Uint8Array(pdfBytes.slice(0)) });
-        const doc = await loadingTask.promise;
-        try {
-          const maxThumbs = Math.min(doc.numPages, 30);
-          const generated: PageTile[] = [];
-
-          for (let pageNum = 1; pageNum <= maxThumbs; pageNum += 1) {
-            if (cancelled) break;
-            const page = await doc.getPage(pageNum);
-            const viewport = page.getViewport({ scale: 0.35 });
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.max(1, Math.ceil(viewport.width));
-            canvas.height = Math.max(1, Math.ceil(viewport.height));
-            await page.render({ canvas, viewport }).promise;
-            generated.push({
-              id: `p-${pageNum - 1}`,
-              originalIndex: pageNum - 1,
-              rotation: 0,
-              removed: false,
-              thumbDataUrl: canvas.toDataURL('image/png'),
-            });
-          }
-
-          for (let pageNum = maxThumbs + 1; pageNum <= doc.numPages; pageNum += 1) {
-            generated.push({
-              id: `p-${pageNum - 1}`,
-              originalIndex: pageNum - 1,
-              rotation: 0,
-              removed: false,
-              thumbDataUrl: '',
-            });
-          }
-
-          if (!cancelled) {
-            setTiles(generated);
-            setLoading(false);
-            setLoadError(null);
-            onChange(
-              generated.map((t) => ({ index: t.originalIndex, rotation: t.rotation })),
-            );
-          }
-        } finally {
-          await loadingTask.destroy();
-        }
+        const bundle = await renderPdfThumbnails(pdfBytes, { maxPages: 30, scale: 0.35 });
+        if (cancelled) return;
+        const generated: PageTile[] = bundle.pages.map((p) => ({
+          id: `p-${p.pageNumber - 1}`,
+          originalIndex: p.pageNumber - 1,
+          rotation: 0,
+          removed: false,
+          thumbDataUrl: p.dataUrl,
+        }));
+        setTiles(generated);
+        setLoading(false);
+        setLoadError(null);
+        onChange(generated.map((t) => ({ index: t.originalIndex, rotation: t.rotation })));
       } catch (error) {
         if (!cancelled) {
           setLoadError((error as Error).message || 'Could not render PDF page previews.');
@@ -85,7 +53,7 @@ export function PdfPagesStage({ pdfBytes, onChange }: PdfPagesStageProps) {
       }
     }
 
-    void renderThumbnails();
+    void loadThumbnails();
     return () => {
       cancelled = true;
     };
@@ -201,21 +169,21 @@ export function PdfPagesStage({ pdfBytes, onChange }: PdfPagesStageProps) {
                   type="button"
                   onClick={() => moveTile(idx, -1)}
                   disabled={idx === 0}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded border disabled:opacity-30"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded border disabled:opacity-35 sm:h-8 sm:w-8"
                   style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
                   aria-label={`Move page ${tile.originalIndex + 1} earlier`}
                 >
-                  <ArrowLeft className="h-3 w-3" />
+                  <ArrowLeft className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => moveTile(idx, 1)}
                   disabled={idx === tiles.length - 1}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded border disabled:opacity-30"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded border disabled:opacity-35 sm:h-8 sm:w-8"
                   style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
                   aria-label={`Move page ${tile.originalIndex + 1} later`}
                 >
-                  <ArrowRight className="h-3 w-3" />
+                  <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </div>
 
@@ -223,16 +191,16 @@ export function PdfPagesStage({ pdfBytes, onChange }: PdfPagesStageProps) {
                 <button
                   type="button"
                   onClick={() => rotateTile(idx)}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded border"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded border sm:h-8 sm:w-8"
                   style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
                   aria-label={`Rotate page ${tile.originalIndex + 1}`}
                 >
-                  <RotateCw className="h-3 w-3" />
+                  <RotateCw className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => toggleRemove(idx)}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded border"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded border sm:h-8 sm:w-8"
                   style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
                   aria-label={tile.removed ? `Restore page ${tile.originalIndex + 1}` : `Delete page ${tile.originalIndex + 1}`}
                 >

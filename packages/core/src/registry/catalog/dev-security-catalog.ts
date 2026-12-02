@@ -16,7 +16,7 @@ export const DEV_SECURITY_PHASE2B_CATALOG: ToolConfig[] = [
       {
         type: 'select',
         key: 'operation',
-        label: 'Codec',
+        label: 'Action',
         defaultValue: 'base64-encode',
         options: [
           { value: 'base64-encode', label: 'Encode -> Base64' },
@@ -36,7 +36,7 @@ export const DEV_SECURITY_PHASE2B_CATALOG: ToolConfig[] = [
       },
     ],
     engineTarget: 'wasm-worker',
-    ctaLabel: 'Run codec',
+    ctaLabel: 'Encode / Decode',
     cloudFallbackThresholdMB: { mobile: 15, desktop: 50 },
   },
   {
@@ -84,7 +84,7 @@ export const DEV_SECURITY_PHASE2B_CATALOG: ToolConfig[] = [
       { type: 'text', key: 'password', label: 'Passphrase (for AES encrypt/decrypt)', defaultValue: '', placeholder: 'Never leaves your device' },
     ],
     engineTarget: 'wasm-worker',
-    ctaLabel: 'Run Web Crypto',
+    ctaLabel: 'Encrypt / Generate key',
     cloudFallbackThresholdMB: { mobile: 40, desktop: 150 },
   },
   {

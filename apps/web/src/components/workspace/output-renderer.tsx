@@ -18,6 +18,7 @@ interface OutputRendererProps {
   outputs: WorkerOutputArtifact[];
   durationMs: number | null;
   toolId: string;
+  previewUpdating?: boolean;
   onSelectiveArchiveExtract?: (entryPath: string) => Promise<void>;
 }
 
@@ -25,17 +26,19 @@ export function OutputRenderer({
   outputs,
   durationMs,
   toolId,
+  previewUpdating = false,
   onSelectiveArchiveExtract,
 }: OutputRendererProps) {
   if (outputs.length === 0) return null;
+  void durationMs;
 
   return (
     <section className="space-y-6" data-testid="workspace-output">
       {outputs.map((artifact) => (
         <div key={artifact.id} className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <h2 className="font-display text-base font-semibold">Output</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-base font-semibold">Live result</h2>
               <span
                 className="rounded px-2 py-0.5 font-mono text-xs"
                 style={{
@@ -45,9 +48,9 @@ export function OutputRenderer({
               >
                 {artifact.filename}
               </span>
-              {durationMs !== null && (
-                <span className="font-mono text-xs tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                  {durationMs} ms
+              {previewUpdating && (
+                <span className="text-xs" style={{ color: 'var(--accent)' }}>
+                  Updating...
                 </span>
               )}
             </div>
@@ -55,22 +58,20 @@ export function OutputRenderer({
             <button
               type="button"
               onClick={() => downloadArtifact(artifact)}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-md border px-3.5 text-xs font-medium whitespace-nowrap transition-colors hover:border-[var(--accent)]"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border)',
-                color: 'var(--ink-primary)',
-              }}
+              className="btn-primary inline-flex min-h-[40px] items-center gap-2 rounded-md px-4 text-xs font-medium whitespace-nowrap"
+              data-testid="export-output-button"
             >
-              <Download className="h-4 w-4" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-              <span>Download {artifact.filename}</span>
+              <Download className="h-4 w-4" aria-hidden="true" />
+              <span>Export {artifact.filename}</span>
             </button>
           </div>
 
           {artifact.previewKind === 'code' && <CodePreview data={artifact.previewData} />}
           {artifact.previewKind === 'checksum' && <HashPreview data={artifact.previewData} />}
           {artifact.previewKind === 'diff' && <DiffPreview data={artifact.previewData} />}
-          {artifact.previewKind === 'pdf' && <PdfPreview data={artifact.previewData} />}
+          {artifact.previewKind === 'pdf' && (
+            <PdfPreview data={artifact.previewData} outputBytes={artifact.bytes} />
+          )}
           {artifact.previewKind === 'image' && (
             <ImageComparePreview
               data={artifact.previewData}

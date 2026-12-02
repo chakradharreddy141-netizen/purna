@@ -248,7 +248,7 @@ export const DOCS_PHASE2B_CATALOG: ToolConfig[] = [
   {
     id: 'eml-ics-toolkit',
     name: 'Email (.eml) & Calendar (.ics) Workbench',
-    description: 'Inspect raw RFC 822 .eml emails, extract attachments cleanly, parse .ics events, or generate .ics invites.',
+    description: 'Open .eml email files, extract attachments cleanly, read calendar invites (.ics), or create new invites.',
     keywords: ['eml', 'email', 'attachments', 'headers', 'ics', 'calendar', 'ical', 'event'],
     domain: 'docs',
     acceptedInputs: ['message/rfc822', 'text/calendar', 'text/plain'],

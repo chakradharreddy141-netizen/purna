@@ -93,7 +93,7 @@ export function ParameterPanel({
                 step={field.step}
                 value={numVal}
                 onChange={(e) => onChange(field.key, Number(e.target.value))}
-                className="w-full accent-[var(--accent)]"
+                className="range-touch w-full accent-[var(--accent)]"
               />
               {field.description && (
                 <p className="text-xs leading-relaxed" style={{ color: 'var(--ink-muted)' }}>

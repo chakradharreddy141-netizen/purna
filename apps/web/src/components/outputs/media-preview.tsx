@@ -52,8 +52,8 @@ export function MediaPreview({
           ) : (
             <AudioLines className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
           )}
-          <span className="font-mono" style={{ color: 'var(--ink-secondary)' }}>
-            Engine: {data.engineUsed}
+          <span className="font-medium" style={{ color: 'var(--ink-secondary)' }}>
+            {data.kind === 'video' ? 'Video preview' : 'Audio preview'}
           </span>
         </div>
 

@@ -103,7 +103,7 @@ export function ImageComparePreview({
             value={splitPct}
             onChange={(e) => setSplitPct(Number(e.target.value))}
             aria-label="Before and after comparison slider"
-            className="w-full accent-[var(--accent)]"
+            className="range-touch w-full accent-[var(--accent)]"
           />
         </div>
       )}

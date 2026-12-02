@@ -608,7 +608,9 @@ describe('Purna Web Hardening, Security & Resilience', () => {
     await expect(p1).rejects.toSatisfy((err: unknown) => isJobCancelledError(err));
   });
 
-  it('formats concise MIME chips, human domain labels, live-preview gating, and roving tablist navigation', async () => {
+  it('formats concise MIME chips, human domain labels, live-preview gating, safe ZIP preview extraction, and roving tablist navigation', async () => {
+    const { extractZipPreviewFiles } = await import('@purna/core');
+    const { zipSync } = await import('fflate');
     const { formatDomainLabel, formatMimeChip, handleTabListKeyDown } = await import('@/lib/ui-a11y');
     const { isLivePreviewSupported } = await import('@/hooks/use-tool-execution');
 
@@ -624,9 +626,22 @@ describe('Purna Web Hardening, Security & Resilience', () => {
     expect(formatDomainLabel('pdf')).toBe('PDF');
 
     expect(isLivePreviewSupported({ id: 'pdf-merge', domain: 'pdf', engineTarget: 'wasm-worker' }, 'local', 1024)).toBe(true);
+    expect(isLivePreviewSupported({ id: 'spreadsheet-convert', domain: 'spreadsheets', engineTarget: 'wasm-worker' }, 'local', 1024, { targetFormat: 'xlsx' })).toBe(true);
+    expect(isLivePreviewSupported({ id: 'spreadsheet-convert', domain: 'spreadsheets', engineTarget: 'wasm-worker' }, 'local', 1024, { targetFormat: 'parquet' })).toBe(false);
+    expect(isLivePreviewSupported({ id: 'duckdb-sql', domain: 'spreadsheets', engineTarget: 'wasm-worker' }, 'local', 1024)).toBe(false);
+    expect(isLivePreviewSupported({ id: 'font-text-to-svg', domain: 'fonts', engineTarget: 'wasm-worker' }, 'local', 1024)).toBe(true);
     expect(isLivePreviewSupported({ id: 'pdf-to-office-pro', domain: 'pdf', engineTarget: 'cloud-queue' }, 'local', 1024)).toBe(false);
     expect(isLivePreviewSupported({ id: 'pdf-merge', domain: 'pdf', engineTarget: 'wasm-worker' }, 'cloud', 1024)).toBe(false);
     expect(isLivePreviewSupported({ id: 'video-compress', domain: 'video', engineTarget: 'wasm-worker' }, 'local', 1024)).toBe(false);
+
+    const sampleZip = zipSync({
+      'page-001.png': new Uint8Array([1, 2, 3]),
+      '../evil.txt': new Uint8Array([4, 5]),
+      '__MACOSX/._page-001.png': new Uint8Array([6]),
+    });
+    const unpacked = extractZipPreviewFiles(sampleZip);
+    expect(Object.keys(unpacked)).toEqual(['page-001.png']);
+    expect(Array.from(unpacked['page-001.png']!)).toEqual([1, 2, 3]);
 
     const tabs = [
       { focus: vi.fn(), click: vi.fn() },

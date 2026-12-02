@@ -1,6 +1,6 @@
-import { zipSync } from 'fflate';
 import { degrees, PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import type { ScratchStorage } from '../../storage/opfs';
+import { buildZipOutputArtifact } from '../../tools/binary-helpers';
 import {
   createDomainEngineApi,
   getInputBytes,
@@ -185,21 +185,8 @@ export const runPdfSplit: LocalToolHandler = async (jobId, inputs, rawParams, on
       const pageNum = String(op.index + 1).padStart(3, '0');
       zipMap[`page-${pageNum}.pdf`] = await singleDoc.save();
     }
-    const zipped = zipSync(zipMap);
     return [
-      {
-        id: `${jobId}-split-zip`,
-        filename: replaceExtension(input.name, 'zip'),
-        mime: 'application/zip',
-        bytes: toArrayBuffer(zipped),
-        previewKind: 'pdf',
-        previewData: {
-          pageCount: operations.length,
-          originalByteSize: bytes.byteLength,
-          outputByteSize: zipped.byteLength,
-          summaryText: `Split ${operations.length} pages into individual PDFs inside ZIP.`,
-        },
-      },
+      buildZipOutputArtifact(`${jobId}-split-zip`, replaceExtension(input.name, 'zip'), zipMap),
     ];
   }
 
@@ -494,32 +481,16 @@ export const runPdfToImages: LocalToolHandler = async (jobId, inputs, rawParams,
   }
 
   const zipMap: Record<string, Uint8Array> = {};
-  const outputs: WorkerOutputArtifact[] = [];
   for (const img of renderedImages) {
     zipMap[img.name] = img.bytes;
   }
-  const zipped = zipSync(zipMap);
-  outputs.push({
-    id: `${jobId}-pages-zip`,
-    filename: `${input.name.replace(/\.pdf$/i, '')}-pages.zip`,
-    mime: 'application/zip',
-    bytes: toArrayBuffer(zipped),
-    previewKind: 'archive',
-    previewData: {
-      operation: 'create',
-      totalEntries: renderedImages.length,
-      totalUncompressedBytes: renderedImages.reduce((s, x) => s + x.bytes.byteLength, 0),
-      totalCompressedBytes: zipped.byteLength,
-      entries: renderedImages.map((img) => ({
-        path: img.name,
-        size: img.bytes.byteLength,
-        compressedSize: img.bytes.byteLength,
-        isDirectory: false,
-      })),
-    },
-  });
-
-  return outputs;
+  return [
+    buildZipOutputArtifact(
+      `${jobId}-pages-zip`,
+      `${input.name.replace(/\.pdf$/i, '')}-pages.zip`,
+      zipMap,
+    ),
+  ];
 };
 
 async function normalizeWebPToPng(bytes: Uint8Array): Promise<Uint8Array> {

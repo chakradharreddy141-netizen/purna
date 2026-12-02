@@ -173,6 +173,45 @@ export function boundedUnzipSync(
   return unpacked;
 }
 
+function isSafeArchivePreviewPath(entryPath: string): boolean {
+  if (!entryPath || entryPath.endsWith('/') || entryPath.includes('..') || entryPath.startsWith('/')) {
+    return false;
+  }
+  return !entryPath.startsWith('__MACOSX/') && !entryPath.endsWith('.DS_Store');
+}
+
+/**
+ * Safely unpack a bounded set of previewable entries from a ZIP buffer for inline browser preview.
+ * Prevents decompression bombs and path traversal while reusing streaming Zip limits.
+ */
+export function extractZipPreviewFiles(
+  rawBytes: Uint8Array,
+  options: { maxFiles?: number; maxTotalBytes?: number; maxSingleFileBytes?: number } = {},
+): Record<string, Uint8Array> {
+  const maxFiles = options.maxFiles ?? 24;
+  const maxTotalBytes = options.maxTotalBytes ?? 25 * 1024 * 1024;
+  const maxSingleFileBytes = options.maxSingleFileBytes ?? 10 * 1024 * 1024;
+
+  let takenFiles = 0;
+  let takenBytes = 0;
+
+  try {
+    return boundedUnzipSync(rawBytes, (file) => {
+      if (!isSafeArchivePreviewPath(file.name)) return false;
+      if (takenFiles >= maxFiles) return false;
+      const expected = file.originalSize ?? 0;
+      if (expected > maxSingleFileBytes || takenBytes + expected > maxTotalBytes) {
+        return false;
+      }
+      takenFiles += 1;
+      takenBytes += expected;
+      return true;
+    });
+  } catch {
+    return {};
+  }
+}
+
 function writeOctal(buf: Uint8Array, offset: number, length: number, value: number) {
   const oct = value.toString(8).padStart(length - 1, '0');
   for (let i = 0; i < length - 1; i += 1) {

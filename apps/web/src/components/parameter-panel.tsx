@@ -15,7 +15,17 @@ export function ParameterPanel({
   onChange,
   idPrefix = 'param',
 }: ParameterPanelProps) {
-  if (fields.length === 0) {
+  const visibleFields = fields.filter((field) => {
+    if ((field.key === 'customWidth' || field.key === 'customHeight') && values.preset !== undefined) {
+      return values.preset === 'custom';
+    }
+    if (field.key === 'quality' && (values.format === 'png' || values.targetFormat === 'png')) {
+      return false;
+    }
+    return true;
+  });
+
+  if (visibleFields.length === 0) {
     return (
       <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
         No configurable options required for this tool.
@@ -25,7 +35,7 @@ export function ParameterPanel({
 
   return (
     <div className="space-y-4">
-      {fields.map((field) => {
+      {visibleFields.map((field) => {
         const currentValue = values[field.key] ?? field.defaultValue;
         const fieldId = `${idPrefix}-${field.key}`;
 

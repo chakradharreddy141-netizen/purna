@@ -21,11 +21,16 @@ import {
   usePipeStore,
   type StagedInputItem,
 } from '@/lib/pipe-store';
-import { handleTabListKeyDown } from '@/lib/ui-a11y';
+import { formatMimeChip, handleTabListKeyDown } from '@/lib/ui-a11y';
 import { downloadArtifact } from '@/lib/worker-client';
 
 const PdfDocumentsStage = dynamic(
   () => import('@/components/stages/pdf-documents-stage').then((m) => m.PdfDocumentsStage),
+  { ssr: false },
+);
+
+const SourceMediaStage = dynamic(
+  () => import('@/components/stages/source-media-stage').then((m) => m.SourceMediaStage),
   { ssr: false },
 );
 
@@ -321,7 +326,17 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
       ? stagedItems[0]
       : undefined;
 
-  const autoPreviewSupported = isLivePreviewSupported(tool, executionRoute, totalBytes);
+  const standardMediaPreviewItem =
+    tool.interactiveMode === 'standard' &&
+    stagedItems.length === 1 &&
+    stagedItems[0]?.bytes &&
+    outputs.length === 0 &&
+    (stagedItems[0].detected.mime.startsWith('audio/') || stagedItems[0].detected.mime.startsWith('video/'))
+      ? stagedItems[0]
+      : undefined;
+
+  const autoPreviewSupported = isLivePreviewSupported(tool, executionRoute, totalBytes, params);
+  const showsLivePreviewToggle = isLivePreviewSupported(tool, 'local', 1024, params);
 
   const currentSignature = useMemo(
     () =>
@@ -370,11 +385,15 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
 
   const hasFreshOutput = outputs.length > 0 && completedSignature === currentSignature;
 
+  const primaryExportChip = outputs.length === 1 ? formatMimeChip(outputs[0]!.mime) : '';
   const primaryCtaLabel = hasFreshOutput
     ? outputs.length === 1
-      ? `Export ${outputs[0]!.filename}`
-      : `Export ${outputs.length} files`
+      ? primaryExportChip
+        ? `Export ${primaryExportChip}`
+        : 'Export file'
+      : `Export all (${outputs.length})`
     : tool.ctaLabel;
+  const primaryCtaTitle = hasFreshOutput && outputs.length === 1 ? `Export ${outputs[0]!.filename}` : undefined;
 
   const handlePrimaryAction = () => {
     if (hasFreshOutput) {
@@ -464,6 +483,14 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
               startSec={Number(params.startSec ?? 0) || 0}
               endSec={Number(params.endSec ?? 0) || 0}
               onTrimChange={handleMediaTrimChange}
+            />
+          )}
+
+          {standardMediaPreviewItem?.bytes && (
+            <SourceMediaStage
+              name={standardMediaPreviewItem.name}
+              mime={standardMediaPreviewItem.detected.mime}
+              bytes={standardMediaPreviewItem.bytes}
             />
           )}
 
@@ -600,7 +627,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
           >
             <div className="flex items-center justify-between gap-2 border-b pb-3" style={{ borderColor: 'var(--border)' }}>
               <h2 className="font-display text-sm font-semibold">Options</h2>
-              {tool.engineTarget === 'wasm-worker' && (tool.domain === 'images' || tool.domain === 'pdf' || tool.domain === 'dev-text' || tool.domain === 'docs') ? (
+              {showsLivePreviewToggle ? (
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs" style={{ color: 'var(--ink-secondary)' }}>
                   <input
                     type="checkbox"
@@ -693,15 +720,16 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
                     type="button"
                     disabled={!canRun}
                     onClick={handlePrimaryAction}
-                    className="btn-primary inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md px-4 text-sm font-medium whitespace-nowrap"
+                    title={primaryCtaTitle}
+                    className="btn-primary inline-flex min-h-[44px] w-full min-w-0 max-w-full items-center justify-center gap-2 overflow-hidden rounded-md px-4 text-sm font-medium"
                     data-testid="run-tool-button"
                   >
                     {hasFreshOutput ? (
-                      <Download className="h-4 w-4" aria-hidden="true" />
+                      <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
                     ) : (
-                      <Play className="h-4 w-4" aria-hidden="true" />
+                      <Play className="h-4 w-4 shrink-0" aria-hidden="true" />
                     )}
-                    <span>{primaryCtaLabel}</span>
+                    <span className="truncate">{primaryCtaLabel}</span>
                   </button>
                   {runBlockedReason && (
                     <p className="mt-2 text-center text-xs" style={{ color: 'var(--ink-muted)' }}>
@@ -754,15 +782,16 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
               type="button"
               disabled={!canRun}
               onClick={handlePrimaryAction}
-              className="btn-primary inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-md px-4 text-xs font-medium whitespace-nowrap"
+              title={primaryCtaTitle}
+              className="btn-primary inline-flex min-h-[44px] max-w-[180px] min-w-0 shrink-0 items-center justify-center gap-2 overflow-hidden rounded-md px-4 text-xs font-medium"
               data-testid="mobile-run-tool-button"
             >
               {hasFreshOutput ? (
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               ) : (
-                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               )}
-              <span>{primaryCtaLabel}</span>
+              <span className="truncate">{primaryCtaLabel}</span>
             </button>
           )}
         </div>

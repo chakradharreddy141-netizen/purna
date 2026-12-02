@@ -13,3 +13,4 @@ export * from './workflows/schema';
 export * from './worker/protocol';
 export * from './storage/opfs';
 export * from './storage/guardrails';
+export { extractZipPreviewFiles } from './domains/archives/tar-ops';

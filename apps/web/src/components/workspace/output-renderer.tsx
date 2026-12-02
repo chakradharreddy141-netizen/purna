@@ -13,6 +13,7 @@ import { MediaPreview } from '@/components/outputs/media-preview';
 import { PdfPreview } from '@/components/outputs/pdf-preview';
 import { TablePreview } from '@/components/outputs/table-preview';
 import { downloadArtifact } from '@/lib/worker-client';
+import { formatMimeChip } from '@/lib/ui-a11y';
 
 interface OutputRendererProps {
   outputs: WorkerOutputArtifact[];
@@ -34,70 +35,78 @@ export function OutputRenderer({
 
   return (
     <section className="space-y-6" data-testid="workspace-output">
-      {outputs.map((artifact) => (
-        <div key={artifact.id} className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-display text-base font-semibold">Live result</h2>
-              <span
-                className="rounded px-2 py-0.5 font-mono text-xs"
-                style={{
-                  backgroundColor: 'var(--bg-muted)',
-                  color: 'var(--ink-secondary)',
-                }}
-              >
-                {artifact.filename}
-              </span>
-              {previewUpdating && (
-                <span className="text-xs" style={{ color: 'var(--accent)' }}>
-                  Updating...
+      {outputs.map((artifact) => {
+        const formatChip = formatMimeChip(artifact.mime);
+        const exportLabel = formatChip ? `Export ${formatChip}` : 'Export file';
+
+        return (
+          <div key={artifact.id} className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1 flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-base font-semibold shrink-0">Live result</h2>
+                <span
+                  className="max-w-full truncate rounded px-2 py-0.5 font-mono text-xs"
+                  style={{
+                    backgroundColor: 'var(--bg-muted)',
+                    color: 'var(--ink-secondary)',
+                  }}
+                  title={artifact.filename}
+                >
+                  {artifact.filename}
                 </span>
-              )}
+                {previewUpdating && (
+                  <span className="text-xs shrink-0" style={{ color: 'var(--accent)' }}>
+                    Updating...
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => downloadArtifact(artifact)}
+                title={`Download ${artifact.filename}`}
+                className="btn-primary inline-flex min-h-[40px] max-w-full min-w-0 shrink-0 items-center gap-2 overflow-hidden rounded-md px-4 text-xs font-medium"
+                data-testid="export-output-button"
+              >
+                <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">{exportLabel}</span>
+              </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => downloadArtifact(artifact)}
-              className="btn-primary inline-flex min-h-[40px] items-center gap-2 rounded-md px-4 text-xs font-medium whitespace-nowrap"
-              data-testid="export-output-button"
-            >
-              <Download className="h-4 w-4" aria-hidden="true" />
-              <span>Export {artifact.filename}</span>
-            </button>
+            {artifact.previewKind === 'code' && <CodePreview data={artifact.previewData} />}
+            {artifact.previewKind === 'checksum' && <HashPreview data={artifact.previewData} />}
+            {artifact.previewKind === 'diff' && <DiffPreview data={artifact.previewData} />}
+            {artifact.previewKind === 'pdf' && (
+              <PdfPreview data={artifact.previewData} outputBytes={artifact.bytes} />
+            )}
+            {artifact.previewKind === 'image' && (
+              <ImageComparePreview
+                data={artifact.previewData}
+                outputBytes={artifact.bytes}
+                outputMime={artifact.mime}
+              />
+            )}
+            {artifact.previewKind === 'table' && <TablePreview data={artifact.previewData} />}
+            {artifact.previewKind === 'archive' && (
+              <ArchivePreview
+                data={artifact.previewData}
+                archiveBytes={artifact.bytes}
+                onExtractEntry={toolId === 'archive-inspector' ? onSelectiveArchiveExtract : undefined}
+              />
+            )}
+            {artifact.previewKind === 'media' && (
+              <MediaPreview
+                data={artifact.previewData}
+                outputBytes={artifact.bytes}
+                outputMime={artifact.mime}
+              />
+            )}
+            {artifact.previewKind === 'file' && <FilePreview data={artifact.previewData} />}
+
+            <ChainingBar artifact={artifact} currentToolId={toolId} />
           </div>
-
-          {artifact.previewKind === 'code' && <CodePreview data={artifact.previewData} />}
-          {artifact.previewKind === 'checksum' && <HashPreview data={artifact.previewData} />}
-          {artifact.previewKind === 'diff' && <DiffPreview data={artifact.previewData} />}
-          {artifact.previewKind === 'pdf' && (
-            <PdfPreview data={artifact.previewData} outputBytes={artifact.bytes} />
-          )}
-          {artifact.previewKind === 'image' && (
-            <ImageComparePreview
-              data={artifact.previewData}
-              outputBytes={artifact.bytes}
-              outputMime={artifact.mime}
-            />
-          )}
-          {artifact.previewKind === 'table' && <TablePreview data={artifact.previewData} />}
-          {artifact.previewKind === 'archive' && (
-            <ArchivePreview
-              data={artifact.previewData}
-              onExtractEntry={toolId === 'archive-inspector' ? onSelectiveArchiveExtract : undefined}
-            />
-          )}
-          {artifact.previewKind === 'media' && (
-            <MediaPreview
-              data={artifact.previewData}
-              outputBytes={artifact.bytes}
-              outputMime={artifact.mime}
-            />
-          )}
-          {artifact.previewKind === 'file' && <FilePreview data={artifact.previewData} />}
-
-          <ChainingBar artifact={artifact} currentToolId={toolId} />
-        </div>
-      ))}
+        );
+      })}
     </section>
   );
 }

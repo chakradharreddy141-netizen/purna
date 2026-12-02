@@ -74,20 +74,32 @@ export function resolveWorkspacePrivacyStatus(options: {
 }
 
 const MAX_AUTO_PREVIEW_BYTES = 20 * 1024 * 1024;
+const MAX_SPREADSHEET_PREVIEW_BYTES = 5 * 1024 * 1024;
+const MAX_ARCHIVE_PREVIEW_BYTES = 15 * 1024 * 1024;
 
 /** Determine whether a tool supports fast non-blocking debounced live preview on-device. */
 export function isLivePreviewSupported(
   tool: Pick<ToolConfig, 'domain' | 'engineTarget' | 'id'>,
   executionRoute: 'local' | 'cloud',
   totalBytes: number,
+  params?: Record<string, unknown>,
 ): boolean {
   if (executionRoute !== 'local' || tool.engineTarget !== 'wasm-worker') return false;
   if (totalBytes <= 0 || totalBytes > MAX_AUTO_PREVIEW_BYTES) return false;
+  if (tool.domain === 'spreadsheets') {
+    if (tool.id === 'duckdb-sql' || params?.targetFormat === 'parquet') return false;
+    return totalBytes <= MAX_SPREADSHEET_PREVIEW_BYTES;
+  }
+  if (tool.domain === 'archives') {
+    return totalBytes <= MAX_ARCHIVE_PREVIEW_BYTES;
+  }
   return (
     tool.domain === 'images' ||
     tool.domain === 'pdf' ||
     tool.domain === 'dev-text' ||
-    tool.domain === 'docs'
+    tool.domain === 'docs' ||
+    tool.domain === 'fonts' ||
+    tool.domain === 'ebooks'
   );
 }
 

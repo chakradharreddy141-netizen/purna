@@ -1,7 +1,7 @@
 import { zipSync } from 'fflate';
 import { PDFDocument } from 'pdf-lib';
 import { marked } from 'marked';
-import { buildZipOutputArtifact, escapeXml } from '../../tools/binary-helpers';
+import { buildZipOutputArtifact, escapeXml, normalizeWebPToPng } from '../../tools/binary-helpers';
 import { boundedUnzipSync } from '../archives/tar-ops';
 import type { ScratchStorage } from '../../storage/opfs';
 import {
@@ -304,10 +304,15 @@ export const runCbzComicToolkit: LocalToolHandler = async (jobId, inputs, rawPar
         const png = await pdfDoc.embedPng(data);
         const page = pdfDoc.addPage([png.width, png.height]);
         page.drawImage(png, { x: 0, y: 0, width: png.width, height: png.height });
+      } else if (lower.endsWith('.webp')) {
+        const pngBytes = await normalizeWebPToPng(data);
+        const png = await pdfDoc.embedPng(pngBytes);
+        const page = pdfDoc.addPage([png.width, png.height]);
+        page.drawImage(png, { x: 0, y: 0, width: png.width, height: png.height });
       }
     }
     if (pdfDoc.getPageCount() === 0) {
-      throw new Error('No PNG/JPEG comic pages found inside archive.');
+      throw new Error('No PNG, JPEG, or WebP comic pages found inside archive.');
     }
     const pdfBytes = await pdfDoc.save();
     return [

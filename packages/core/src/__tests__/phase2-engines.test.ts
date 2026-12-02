@@ -182,6 +182,26 @@ describe('Phase 2 Zero-Server Domain Engines (real fixtures)', () => {
     expect(webpOut.mime).toBe('image/webp');
     expect(new TextDecoder().decode(new Uint8Array(webpOut.bytes!).subarray(0, 4))).toBe('RIFF');
 
+    const avifRes = await imagesApi.runTool({
+      jobId: 'img-avif',
+      toolId: 'image-convert',
+      inputs: [{ id: 'p', name: 'tile.png', mime: 'image/png', bytes: pngBytes }],
+      params: { targetFormat: 'avif', quality: 75, stripMetadata: true },
+    });
+    const avifOut = avifRes.outputs[0]!;
+    expect(avifOut.mime).toBe('image/avif');
+    expect(avifOut.filename).toBe('tile.avif');
+    expect(new TextDecoder().decode(new Uint8Array(avifOut.bytes!).subarray(4, 12))).toBe('ftypavif');
+
+    const padRes = await imagesApi.runTool({
+      jobId: 'img-pad',
+      toolId: 'image-crop-pad',
+      inputs: [{ id: 'p', name: 'tile.png', mime: 'image/png', bytes: pngBytes }],
+      params: { mode: 'pad', aspectRatio: '16:9', padColor: '#112233' },
+    });
+    const padItems = (padRes.outputs[0]!.previewData as { items: Array<{ width: number; height: number }> }).items;
+    expect(padItems[0]!.width).toBeGreaterThan(padItems[0]!.height);
+
     const exifRes = await imagesApi.runTool({
       jobId: 'img-e1',
       toolId: 'exif-inspector',

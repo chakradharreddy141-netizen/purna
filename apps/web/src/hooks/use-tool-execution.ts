@@ -218,9 +218,8 @@ export function useToolExecution({
         return;
       }
 
-      if (quiet) {
-        localAbortRef.current?.abort();
-      }
+      localAbortRef.current?.abort();
+      cloudAbortRef.current?.abort();
 
       const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       latestJobIdRef.current = jobId;

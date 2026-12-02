@@ -23,13 +23,16 @@ async function decodeToCanvasPixels(
 ): Promise<{ width: number; height: number; rgba: Uint8ClampedArray }> {
   if (typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap !== 'undefined') {
     const bitmap = await createImageBitmap(new Blob([toArrayBuffer(bytes)], { type: mime }));
-    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Could not acquire 2D canvas context.');
-    ctx.drawImage(bitmap, 0, 0);
-    bitmap.close();
-    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    return { width: canvas.width, height: canvas.height, rgba: imgData.data };
+    try {
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Could not acquire 2D canvas context.');
+      ctx.drawImage(bitmap, 0, 0);
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      return { width: canvas.width, height: canvas.height, rgba: imgData.data };
+    } finally {
+      bitmap.close();
+    }
   }
 
   const vips = await tryGetVips();
@@ -48,15 +51,18 @@ async function decodeToCanvasPixels(
 async function resizeImageToPng(bytes: Uint8Array, mime: string, size: number): Promise<Uint8Array> {
   if (typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap !== 'undefined') {
     const bitmap = await createImageBitmap(new Blob([toArrayBuffer(bytes)], { type: mime }));
-    const canvas = new OffscreenCanvas(size, size);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Could not acquire 2D context.');
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(bitmap, 0, 0, size, size);
-    bitmap.close();
-    const blob = await canvas.convertToBlob({ type: 'image/png' });
-    return new Uint8Array(await blob.arrayBuffer());
+    try {
+      const canvas = new OffscreenCanvas(size, size);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Could not acquire 2D context.');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bitmap, 0, 0, size, size);
+      const blob = await canvas.convertToBlob({ type: 'image/png' });
+      return new Uint8Array(await blob.arrayBuffer());
+    } finally {
+      bitmap.close();
+    }
   }
 
   const vips = await tryGetVips();
@@ -91,6 +97,7 @@ export const runImageFiltersAdjust: LocalToolHandler = async (jobId, inputs, raw
   onProgress?.({ jobId, stage: 'processing', percent: 50, message: 'Applying color and geometry transforms' });
 
   let outBytes: Uint8Array;
+  let outMime: 'image/jpeg' | 'image/png' = 'image/png';
   let outW = 0;
   let outH = 0;
   let origW = 0;
@@ -99,32 +106,35 @@ export const runImageFiltersAdjust: LocalToolHandler = async (jobId, inputs, raw
 
   if (typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap !== 'undefined') {
     const bitmap = await createImageBitmap(new Blob([toArrayBuffer(inBytes)], { type: input.mime }));
-    origW = bitmap.width;
-    origH = bitmap.height;
-    const swap = Math.abs(rotateDeg) % 180 === 90;
-    outW = swap ? origH : origW;
-    outH = swap ? origW : origH;
-    const canvas = new OffscreenCanvas(outW, outH);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Could not acquire 2D context.');
+    try {
+      origW = bitmap.width;
+      origH = bitmap.height;
+      const swap = Math.abs(rotateDeg) % 180 === 90;
+      outW = swap ? origH : origW;
+      outH = swap ? origW : origH;
+      const canvas = new OffscreenCanvas(outW, outH);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Could not acquire 2D context.');
 
-    const filters: string[] = [];
-    if (brightness !== 100) filters.push(`brightness(${brightness}%)`);
-    if (contrast !== 100) filters.push(`contrast(${contrast}%)`);
-    if (saturation !== 100) filters.push(`saturate(${saturation}%)`);
-    if (grayscale) filters.push('grayscale(100%)');
-    if (sepia) filters.push('sepia(100%)');
-    if (invert) filters.push('invert(100%)');
-    if (filters.length > 0 && 'filter' in ctx) ctx.filter = filters.join(' ');
+      const filters: string[] = [];
+      if (brightness !== 100) filters.push(`brightness(${brightness}%)`);
+      if (contrast !== 100) filters.push(`contrast(${contrast}%)`);
+      if (saturation !== 100) filters.push(`saturate(${saturation}%)`);
+      if (grayscale) filters.push('grayscale(100%)');
+      if (sepia) filters.push('sepia(100%)');
+      if (invert) filters.push('invert(100%)');
+      if (filters.length > 0 && 'filter' in ctx) ctx.filter = filters.join(' ');
 
-    ctx.translate(outW / 2, outH / 2);
-    ctx.rotate((rotateDeg * Math.PI) / 180);
-    ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1);
-    ctx.drawImage(bitmap, -origW / 2, -origH / 2);
-    bitmap.close();
-    const outMime = input.mime === 'image/jpeg' ? 'image/jpeg' : 'image/png';
-    const blob = await canvas.convertToBlob({ type: outMime, quality: 0.9 });
-    outBytes = new Uint8Array(await blob.arrayBuffer());
+      ctx.translate(outW / 2, outH / 2);
+      ctx.rotate((rotateDeg * Math.PI) / 180);
+      ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1);
+      ctx.drawImage(bitmap, -origW / 2, -origH / 2);
+      outMime = input.mime === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+      const blob = await canvas.convertToBlob({ type: outMime, quality: 0.9 });
+      outBytes = new Uint8Array(await blob.arrayBuffer());
+    } finally {
+      bitmap.close();
+    }
   } else {
     const vips = await tryGetVips();
     if (!vips) throw new Error('Image Filters requires OffscreenCanvas or wasm-vips.');
@@ -149,23 +159,27 @@ export const runImageFiltersAdjust: LocalToolHandler = async (jobId, inputs, raw
     if (brightness !== 100) swap(cur.linear(brightness / 100, 0));
     outW = cur.width;
     outH = cur.height;
+    outMime = 'image/png';
     outBytes = new Uint8Array(cur.writeToBuffer('.png'));
     cur.delete();
   }
 
+  const outExt = outMime === 'image/jpeg' ? 'jpg' : 'png';
+  const outFilename = `${input.name.replace(/\.[^.]+$/, '')}-adjusted.${outExt}`;
+
   return [
     {
       id: `${jobId}-filtered`,
-      filename: `${input.name.replace(/\.[^.]+$/, '')}-adjusted.png`,
-      mime: 'image/png',
+      filename: outFilename,
+      mime: outMime,
       bytes: toArrayBuffer(outBytes),
       previewKind: 'image',
       previewData: {
         engineUsed: engine,
         items: [
           {
-            filename: `${input.name.replace(/\.[^.]+$/, '')}-adjusted.png`,
-            mime: 'image/png',
+            filename: outFilename,
+            mime: outMime,
             width: outW,
             height: outH,
             originalWidth: origW,
@@ -209,61 +223,95 @@ export const runImageCropPad: LocalToolHandler = async (jobId, inputs, rawParams
 
   if (typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap !== 'undefined') {
     const bitmap = await createImageBitmap(new Blob([toArrayBuffer(inBytes)], { type: input.mime }));
-    origW = bitmap.width;
-    origH = bitmap.height;
+    try {
+      origW = bitmap.width;
+      origH = bitmap.height;
 
-    if (mode === 'pad') {
       const targetRatio = rw / rh;
-      if (origW / origH > targetRatio) {
-        outW = origW;
-        outH = Math.round(origW / targetRatio);
+      if (mode === 'pad') {
+        if (origW / origH > targetRatio) {
+          outW = origW;
+          outH = Math.round(origW / targetRatio);
+        } else {
+          outH = origH;
+          outW = Math.round(origH * targetRatio);
+        }
+        const canvas = new OffscreenCanvas(outW, outH);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Could not acquire 2D context.');
+        ctx.fillStyle = bgColor;
+        ctx.fillRect(0, 0, outW, outH);
+        ctx.drawImage(bitmap, (outW - origW) / 2, (outH - origH) / 2);
+        outBytes = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer());
       } else {
-        outH = origH;
-        outW = Math.round(origH * targetRatio);
+        if (origW / origH > targetRatio) {
+          outH = origH;
+          outW = Math.max(1, Math.round(origH * targetRatio));
+        } else {
+          outW = origW;
+          outH = Math.max(1, Math.round(origW / targetRatio));
+        }
+        const sx = Math.round((origW - outW) / 2);
+        const sy = Math.round((origH - outH) / 2);
+        const canvas = new OffscreenCanvas(outW, outH);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Could not acquire 2D context.');
+        ctx.drawImage(bitmap, sx, sy, outW, outH, 0, 0, outW, outH);
+        outBytes = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer());
       }
-      const canvas = new OffscreenCanvas(outW, outH);
-      const ctx = canvas.getContext('2d')!;
-      ctx.fillStyle = bgColor;
-      ctx.fillRect(0, 0, outW, outH);
-      ctx.drawImage(bitmap, (outW - origW) / 2, (outH - origH) / 2);
+    } finally {
       bitmap.close();
-      outBytes = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer());
-    } else {
-      const targetRatio = rw / rh;
-      if (origW / origH > targetRatio) {
-        outH = origH;
-        outW = Math.max(1, Math.round(origH * targetRatio));
-      } else {
-        outW = origW;
-        outH = Math.max(1, Math.round(origW / targetRatio));
-      }
-      const sx = Math.round((origW - outW) / 2);
-      const sy = Math.round((origH - outH) / 2);
-      const canvas = new OffscreenCanvas(outW, outH);
-      const ctx = canvas.getContext('2d')!;
-      ctx.drawImage(bitmap, sx, sy, outW, outH, 0, 0, outW, outH);
-      bitmap.close();
-      outBytes = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer());
     }
   } else {
     const vips = await tryGetVips();
     if (!vips) throw new Error('Image Crop & Pad requires OffscreenCanvas or wasm-vips.');
     engine = 'wasm-vips';
     const im = vips.Image.newFromBuffer(inBytes);
-    origW = im.width;
-    origH = im.height;
-    const targetRatio = rw / rh;
-    if (origW / origH > targetRatio) {
-      outH = origH;
-      outW = Math.max(1, Math.round(origH * targetRatio));
-    } else {
-      outW = origW;
-      outH = Math.max(1, Math.round(origW / targetRatio));
+    try {
+      origW = im.width;
+      origH = im.height;
+      const targetRatio = rw / rh;
+      if (mode === 'pad') {
+        if (origW / origH > targetRatio) {
+          outW = origW;
+          outH = Math.round(origW / targetRatio);
+        } else {
+          outH = origH;
+          outW = Math.round(origH * targetRatio);
+        }
+        const hex = bgColor.replace('#', '');
+        const r = Number.parseInt(hex.slice(0, 2), 16);
+        const g = Number.parseInt(hex.slice(2, 4), 16);
+        const b = Number.parseInt(hex.slice(4, 6), 16);
+        const rgb = [Number.isFinite(r) ? r : 9, Number.isFinite(g) ? g : 10, Number.isFinite(b) ? b : 12];
+        const background = im.bands >= 4 ? [...rgb, 255] : im.bands === 1 ? [rgb[0]!] : rgb;
+        const padded = im.embed(Math.floor((outW - origW) / 2), Math.floor((outH - origH) / 2), outW, outH, {
+          extend: vips.Extend.background,
+          background,
+        });
+        try {
+          outBytes = new Uint8Array(padded.writeToBuffer('.png'));
+        } finally {
+          padded.delete();
+        }
+      } else {
+        if (origW / origH > targetRatio) {
+          outH = origH;
+          outW = Math.max(1, Math.round(origH * targetRatio));
+        } else {
+          outW = origW;
+          outH = Math.max(1, Math.round(origW / targetRatio));
+        }
+        const cropped = im.crop(Math.floor((origW - outW) / 2), Math.floor((origH - outH) / 2), outW, outH);
+        try {
+          outBytes = new Uint8Array(cropped.writeToBuffer('.png'));
+        } finally {
+          cropped.delete();
+        }
+      }
+    } finally {
+      im.delete();
     }
-    const cropped = im.crop(Math.floor((origW - outW) / 2), Math.floor((origH - outH) / 2), outW, outH);
-    outBytes = new Uint8Array(cropped.writeToBuffer('.png'));
-    cropped.delete();
-    im.delete();
   }
 
   return [
@@ -315,13 +363,20 @@ export const runImageWatermarkFrame: LocalToolHandler = async (jobId, inputs, ra
   const outH = origH + borderPx * 2;
 
   const canvas = new OffscreenCanvas(outW, outH);
-  const ctx = canvas.getContext('2d')!;
-  if (borderPx > 0) {
-    ctx.fillStyle = borderColor;
-    ctx.fillRect(0, 0, outW, outH);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    bitmap.close();
+    throw new Error('Could not acquire 2D context.');
   }
-  ctx.drawImage(bitmap, borderPx, borderPx);
-  bitmap.close();
+  try {
+    if (borderPx > 0) {
+      ctx.fillStyle = borderColor;
+      ctx.fillRect(0, 0, outW, outH);
+    }
+    ctx.drawImage(bitmap, borderPx, borderPx);
+  } finally {
+    bitmap.close();
+  }
 
   if (watermarkText) {
     const fontSize = Math.max(14, Math.round(Math.min(origW, origH) * 0.05));
@@ -428,7 +483,8 @@ export const runImageSpriteCollage: LocalToolHandler = async (jobId, inputs, raw
   const width = cols * tileSize + (cols + 1) * gap;
   const height = rows * tileSize + (rows + 1) * gap;
   const canvas = new OffscreenCanvas(width, height);
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Could not acquire 2D context.');
   if (!generateCss) {
     ctx.fillStyle = '#090a0c';
     ctx.fillRect(0, 0, width, height);
@@ -438,14 +494,17 @@ export const runImageSpriteCollage: LocalToolHandler = async (jobId, inputs, raw
   for (let i = 0; i < inputs.length; i += 1) {
     const item = inputs[i]!;
     const bitmap = await createImageBitmap(new Blob([toArrayBuffer(getInputBytes(item))], { type: item.mime }));
-    const col = i % cols;
-    const row = Math.floor(i / cols);
-    const x = gap + col * (tileSize + gap);
-    const y = gap + row * (tileSize + gap);
-    ctx.drawImage(bitmap, x, y, tileSize, tileSize);
-    bitmap.close();
-    const cls = item.name.replace(/\.[^.]+$/, '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || `item-${i}`;
-    cssRules.push(`.sprite-${cls} { background-position: -${x}px -${y}px; }`);
+    try {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const x = gap + col * (tileSize + gap);
+      const y = gap + row * (tileSize + gap);
+      ctx.drawImage(bitmap, x, y, tileSize, tileSize);
+      const cls = item.name.replace(/\.[^.]+$/, '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || `item-${i}`;
+      cssRules.push(`.sprite-${cls} { background-position: -${x}px -${y}px; }`);
+    } finally {
+      bitmap.close();
+    }
   }
 
   const pngBytes = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer());

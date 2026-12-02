@@ -281,6 +281,93 @@ describe('Purna Web Hardening, Security & Resilience', () => {
     expect(isJobCancelledError(caught)).toBe(true);
   });
 
+  it('detaches cancelled ready workers immediately so concurrent newer jobs are never killed', async () => {
+    vi.useFakeTimers();
+    const workersCreated: Array<{ terminate: ReturnType<typeof vi.fn> }> = [];
+
+    class DelayedWorker {
+      terminate = vi.fn();
+      private listeners = new Map<string, Set<(ev: MessageEvent) => void>>();
+      private workerIndex = workersCreated.length;
+      onerror: ((ev: ErrorEvent) => void) | null = null;
+      onmessageerror: (() => void) | null = null;
+      constructor() {
+        workersCreated.push(this);
+      }
+      addEventListener(type: string, cb: (ev: MessageEvent) => void) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+        this.listeners.get(type)!.add(cb);
+      }
+      removeEventListener(type: string, cb: (ev: MessageEvent) => void) {
+        this.listeners.get(type)?.delete(cb);
+      }
+      private emit(data: unknown) {
+        const ev = { data } as MessageEvent;
+        for (const cb of this.listeners.get('message') ?? []) cb(ev);
+      }
+      postMessage(msg: { id: string; type: string; path?: string[] }) {
+        const method = msg.path?.[0];
+        if (method === 'ping') {
+          queueMicrotask(() => this.emit({ id: msg.id, type: 'RAW', value: true }));
+        } else if (method === 'runTool') {
+          const delay = this.workerIndex === 0 ? 500 : 20;
+          setTimeout(() => {
+            this.emit({
+              id: msg.id,
+              type: 'RAW',
+              value: { jobId: `job-${this.workerIndex}`, outputs: [], durationMs: delay },
+            });
+          }, delay);
+        } else if (method === 'cancelJob') {
+          setTimeout(() => this.emit({ id: msg.id, type: 'RAW', value: undefined }), 120);
+        }
+      }
+    }
+
+    vi.stubGlobal('Worker', DelayedWorker);
+    vi.stubGlobal('MessageChannel', class {
+      port1 = { postMessage() {}, start() {}, close() {}, addEventListener() {}, removeEventListener() {} };
+      port2 = { postMessage() {}, start() {}, close() {}, addEventListener() {}, removeEventListener() {} };
+    });
+
+    const { isJobCancelledError, resetDomainWorker, runLocalToolJob } = await import('@/lib/worker-client');
+    const abort1 = new AbortController();
+    const job1 = runLocalToolJob(
+      'images',
+      {
+        jobId: 'img-race-1',
+        toolId: 'image-resize',
+        inputs: [{ id: 'i1', name: 'a.png', mime: 'image/png', rawText: 'x' }],
+        params: {},
+      },
+      undefined,
+      abort1.signal,
+    );
+
+    // Let worker #0 become ready and start running job1.
+    await vi.advanceTimersByTimeAsync(10);
+    abort1.abort();
+
+    // Immediately launch job2 while worker #0 is still awaiting its 120ms cancelJob RPC cleanup.
+    const job2 = runLocalToolJob('images', {
+      jobId: 'img-race-2',
+      toolId: 'image-resize',
+      inputs: [{ id: 'i2', name: 'b.png', mime: 'image/png', rawText: 'y' }],
+      params: {},
+    });
+
+    const job1Err = job1.catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(isJobCancelledError(await job1Err)).toBe(true);
+    await expect(job2).resolves.toMatchObject({ jobId: 'job-1', durationMs: 20 });
+    expect(workersCreated).toHaveLength(2);
+    expect(workersCreated[0]!.terminate).toHaveBeenCalledTimes(1);
+    expect(workersCreated[1]!.terminate).not.toHaveBeenCalled();
+
+    resetDomainWorker('images');
+  });
+
   it('forwards uploadToken and jobToken in cloud-client and validates downloadUrl origins', async () => {
     vi.stubGlobal('window', {
       location: { hostname: 'localhost' },

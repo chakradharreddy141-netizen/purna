@@ -51,15 +51,34 @@ interface WorkerPoolEntry {
 
 const workerPool = new Map<ToolDomain, WorkerPoolEntry>();
 const cancelledJobIds = new Set<string>();
-const activeJobs = new Map<string, { domain: ToolDomain; reject: (err: Error) => void }>();
+const activeJobs = new Map<
+  string,
+  { domain: ToolDomain; entry?: WorkerPoolEntry; reject: (err: Error) => void }
+>();
 
-function rejectActiveJobsForDomain(domain: ToolDomain, error: Error): void {
-  for (const [jobId, entry] of activeJobs.entries()) {
-    if (entry.domain === domain) {
+function rejectActiveJobsForEntry(entry: WorkerPoolEntry, error: Error): void {
+  for (const [jobId, job] of activeJobs.entries()) {
+    if (job.entry === entry) {
       activeJobs.delete(jobId);
-      entry.reject(cancelledJobIds.has(jobId) ? new JobCancelledError() : error);
+      job.reject(cancelledJobIds.has(jobId) ? new JobCancelledError() : error);
     }
   }
+}
+
+function terminateWorkerEntry(domain: ToolDomain, targetEntry: WorkerPoolEntry | undefined): void {
+  if (!targetEntry) return;
+  rejectActiveJobsForEntry(targetEntry, new JobCancelledError());
+  if (workerPool.get(domain) === targetEntry) {
+    workerPool.delete(domain);
+  }
+  targetEntry.worker.onerror = null;
+  targetEntry.worker.onmessageerror = null;
+  try {
+    targetEntry.remote[releaseProxy]();
+  } catch {
+    // Ignore proxy release errors after termination
+  }
+  targetEntry.worker.terminate();
 }
 
 async function ensureDomainWorker(
@@ -68,7 +87,7 @@ async function ensureDomainWorker(
   onProgress?: (event: WorkerProgressEvent) => void,
   signal?: AbortSignal,
   initTimeoutMs = WORKER_INIT_TIMEOUT_MS,
-): Promise<Remote<WorkerEngineApi>> {
+): Promise<WorkerPoolEntry> {
   if (typeof Worker === 'undefined') {
     throw new Error('Worker client can only run in a browser environment.');
   }
@@ -81,11 +100,37 @@ async function ensureDomainWorker(
   const existing = workerPool.get(domain);
   if (existing) {
     if (existing.ready) {
-      return existing.remote;
+      return existing;
     }
     if (existing.readyPromise) {
-      await existing.readyPromise;
-      return existing.remote;
+      let onAbort: (() => void) | undefined;
+      try {
+        if (signal) {
+          await Promise.race([
+            existing.readyPromise,
+            new Promise<never>((_resolve, reject) => {
+              onAbort = () => reject(new JobCancelledError());
+              signal.addEventListener('abort', onAbort, { once: true });
+            }),
+          ]);
+        } else {
+          await existing.readyPromise;
+        }
+      } catch (err) {
+        if (signal?.aborted || cancelledJobIds.has(jobId)) {
+          throw new JobCancelledError();
+        }
+        if (!(isJobCancelledError(err) && workerPool.get(domain) !== existing)) {
+          throw err;
+        }
+      } finally {
+        if (onAbort && signal) signal.removeEventListener('abort', onAbort);
+      }
+
+      if (workerPool.get(domain) === existing && existing.ready) {
+        return existing;
+      }
+      return ensureDomainWorker(domain, jobId, onProgress, signal, initTimeoutMs);
     }
   }
 
@@ -116,15 +161,15 @@ async function ensureDomainWorker(
   worker.onerror = (event: ErrorEvent) => {
     const err = new Error(event?.message || `Worker error in ${domain} engine.`);
     rejectInit?.(err);
-    rejectActiveJobsForDomain(domain, err);
-    resetDomainWorker(domain);
+    rejectActiveJobsForEntry(entry, err);
+    terminateWorkerEntry(domain, entry);
   };
 
   worker.onmessageerror = () => {
     const err = new Error(`Malformed message received from ${domain} worker.`);
     rejectInit?.(err);
-    rejectActiveJobsForDomain(domain, err);
-    resetDomainWorker(domain);
+    rejectActiveJobsForEntry(entry, err);
+    terminateWorkerEntry(domain, entry);
   };
 
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -136,7 +181,7 @@ async function ensureDomainWorker(
 
   let onAbort: (() => void) | undefined;
   const abortPromise = new Promise<never>((_resolve, reject) => {
-    activeJobs.set(jobId, { domain, reject });
+    activeJobs.set(jobId, { domain, entry, reject });
     if (signal) {
       onAbort = () => {
         cancelledJobIds.add(jobId);
@@ -159,9 +204,9 @@ async function ensureDomainWorker(
 
   try {
     await readyPromise;
-    return remote;
+    return entry;
   } catch (error) {
-    resetDomainWorker(domain);
+    terminateWorkerEntry(domain, entry);
     if (cancelledJobIds.has(jobId) || signal?.aborted) {
       throw new JobCancelledError();
     }
@@ -176,23 +221,7 @@ async function ensureDomainWorker(
 }
 
 export function resetDomainWorker(domain: ToolDomain): void {
-  for (const [activeId, job] of activeJobs.entries()) {
-    if (job.domain === domain) {
-      activeJobs.delete(activeId);
-      job.reject(new JobCancelledError());
-    }
-  }
-  const existing = workerPool.get(domain);
-  if (!existing) return;
-  workerPool.delete(domain);
-  existing.worker.onerror = null;
-  existing.worker.onmessageerror = null;
-  try {
-    existing.remote[releaseProxy]();
-  } catch {
-    // Ignore proxy release errors after termination
-  }
-  existing.worker.terminate();
+  terminateWorkerEntry(domain, workerPool.get(domain));
 }
 
 export async function runLocalToolJob(
@@ -206,7 +235,8 @@ export async function runLocalToolJob(
     throw new JobCancelledError();
   }
 
-  const remote = await ensureDomainWorker(domain, request.jobId, onProgress, signal);
+  const entry = await ensureDomainWorker(domain, request.jobId, onProgress, signal);
+  const { remote } = entry;
 
   if (signal?.aborted || cancelledJobIds.has(request.jobId)) {
     cancelledJobIds.delete(request.jobId);
@@ -228,7 +258,7 @@ export async function runLocalToolJob(
   const cancelPromise = new Promise<never>((_resolve, reject) => {
     cancelReject = reject;
   });
-  activeJobs.set(request.jobId, { domain, reject: cancelReject });
+  activeJobs.set(request.jobId, { domain, entry, reject: cancelReject });
 
   const onAbort = () => {
     cancelledJobIds.add(request.jobId);
@@ -260,27 +290,31 @@ export async function runLocalToolJob(
 
 export async function cancelLocalToolJob(domain: ToolDomain, jobId: string): Promise<void> {
   const active = activeJobs.get(jobId);
+  const targetEntry = active?.entry ?? workerPool.get(domain);
   if (active) {
     cancelledJobIds.add(jobId);
     activeJobs.delete(jobId);
     active.reject(new JobCancelledError());
   }
 
-  const existing = workerPool.get(domain);
-  if (!existing) return;
-  if (!existing.ready) {
-    resetDomainWorker(domain);
+  if (!targetEntry) return;
+  // Detach from the pool synchronously before any async RPC wait so newer jobs spawn a fresh worker cleanly.
+  if (workerPool.get(domain) === targetEntry) {
+    workerPool.delete(domain);
+  }
+  if (!targetEntry.ready) {
+    terminateWorkerEntry(domain, targetEntry);
     return;
   }
   try {
     await Promise.race([
-      existing.remote.cancelJob(jobId).catch(() => {}),
+      targetEntry.remote.cancelJob(jobId).catch(() => {}),
       new Promise<void>((resolve) => {
         setTimeout(resolve, 250);
       }),
     ]);
   } finally {
-    resetDomainWorker(domain);
+    terminateWorkerEntry(domain, targetEntry);
   }
 }
 

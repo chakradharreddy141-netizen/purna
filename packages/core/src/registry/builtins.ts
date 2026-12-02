@@ -444,11 +444,11 @@ export const PHASE2_TOOL_CONFIGS: ToolConfig[] = [
   {
     id: 'image-convert',
     name: 'Bulk Image Converter',
-    description: 'Convert JPG, PNG, WebP, and AVIF photos in batches quickly on your device.',
+    description: 'Convert AVIF, JPG, PNG, and WebP photos into WebP, JPG, or PNG in batches on your device.',
     keywords: ['image', 'convert', 'jpg', 'png', 'webp', 'avif', 'bulk'],
     domain: 'images',
     acceptedInputs: ['image/jpeg', 'image/png', 'image/webp', 'image/avif'],
-    outputFormats: ['image/webp', 'image/png', 'image/jpeg', 'image/avif', 'application/zip'],
+    outputFormats: ['image/webp', 'image/png', 'image/jpeg', 'application/zip'],
     supportsRawTextInput: false,
     interactiveMode: 'standard',
     inputSlots: { min: 1, max: 20, labels: ['Source images'] },
@@ -462,7 +462,6 @@ export const PHASE2_TOOL_CONFIGS: ToolConfig[] = [
           { value: 'webp', label: 'WebP (.webp)' },
           { value: 'jpeg', label: 'JPEG (.jpg)' },
           { value: 'png', label: 'PNG (.png)' },
-          { value: 'avif', label: 'AVIF (.avif)' },
         ],
       },
       {

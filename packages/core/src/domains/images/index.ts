@@ -33,7 +33,7 @@ export async function tryGetVips(): Promise<VipsInstance | null> {
           (mod as unknown as { default?: typeof import('wasm-vips') }).default ??
           (mod as unknown as typeof import('wasm-vips'));
         const vips = await VipsFactory({
-          dynamicLibraries: [],
+          dynamicLibraries: ['vips-heif.wasm'],
           ...(isNode
             ? {}
             : {
@@ -161,38 +161,47 @@ async function transformWithOffscreenCanvas(
   }
 
   const bitmap = await createImageBitmap(new Blob([toArrayBuffer(inputBytes)], { type: sourceMime }));
-  const originalWidth = bitmap.width;
-  const originalHeight = bitmap.height;
+  let outWidth = 0;
+  let outHeight = 0;
+  let originalWidth = 0;
+  let originalHeight = 0;
+  let canvas: OffscreenCanvas;
+  try {
+    originalWidth = bitmap.width;
+    originalHeight = bitmap.height;
 
-  let outWidth = originalWidth;
-  let outHeight = originalHeight;
-  if (opts.maxWidth || opts.maxHeight) {
-    const targetW = opts.maxWidth ?? originalWidth;
-    const targetH = opts.maxHeight ?? originalHeight;
-    if (opts.lockAspectRatio !== false) {
-      const scale = Math.min(targetW / originalWidth, targetH / originalHeight, 1);
-      outWidth = Math.max(1, Math.round(originalWidth * scale));
-      outHeight = Math.max(1, Math.round(originalHeight * scale));
-    } else {
-      outWidth = Math.max(1, Math.min(originalWidth, targetW));
-      outHeight = Math.max(1, Math.min(originalHeight, targetH));
+    outWidth = originalWidth;
+    outHeight = originalHeight;
+    if (opts.maxWidth || opts.maxHeight) {
+      const targetW = opts.maxWidth ?? originalWidth;
+      const targetH = opts.maxHeight ?? originalHeight;
+      if (opts.lockAspectRatio !== false) {
+        const scale = Math.min(targetW / originalWidth, targetH / originalHeight, 1);
+        outWidth = Math.max(1, Math.round(originalWidth * scale));
+        outHeight = Math.max(1, Math.round(originalHeight * scale));
+      } else {
+        outWidth = Math.max(1, Math.min(originalWidth, targetW));
+        outHeight = Math.max(1, Math.min(originalHeight, targetH));
+      }
     }
-  }
 
-  const canvas = new OffscreenCanvas(outWidth, outHeight);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
+    canvas = new OffscreenCanvas(outWidth, outHeight);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Could not obtain 2D OffscreenCanvas context.');
+    }
+    ctx.drawImage(bitmap, 0, 0, outWidth, outHeight);
+  } finally {
     bitmap.close();
-    throw new Error('Could not obtain 2D OffscreenCanvas context.');
   }
-  ctx.drawImage(bitmap, 0, 0, outWidth, outHeight);
-  bitmap.close();
 
-  const normalizedMime = opts.targetMime === 'image/avif' ? 'image/webp' : opts.targetMime;
   const blob = await canvas.convertToBlob({
-    type: normalizedMime,
+    type: opts.targetMime,
     quality: Math.max(0.1, Math.min(1, opts.quality / 100)),
   });
+  if (opts.targetMime === 'image/avif' && blob.type !== 'image/avif') {
+    throw new Error('AVIF encoding requires cross-origin isolated WebAssembly (libheif) or native browser AVIF support.');
+  }
 
   return {
     bytes: new Uint8Array(await blob.arrayBuffer()),

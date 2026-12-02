@@ -316,29 +316,45 @@ interface Asn1Node {
   children: Asn1Node[];
 }
 
-function readAsn1(bytes: Uint8Array, offset = 0, end = bytes.length): Asn1Node {
-  const tag = bytes[offset] ?? 0;
-  let lenByte = bytes[offset + 1] ?? 0;
+function readAsn1(bytes: Uint8Array, offset = 0, end = bytes.length, depth = 0): Asn1Node {
+  if (depth > 64) {
+    throw new Error('ASN.1 certificate exceeds maximum nesting depth.');
+  }
+  if (offset + 2 > end) {
+    throw new Error('Truncated ASN.1 header in certificate.');
+  }
+  const tag = bytes[offset]!;
+  const lenByte = bytes[offset + 1]!;
   let pos = offset + 2;
   let length = lenByte;
   if (lenByte & 0x80) {
     const numOctets = lenByte & 0x7f;
+    if (numOctets === 0 || numOctets > 4 || pos + numOctets > end) {
+      throw new Error('Invalid or unsupported ASN.1 DER length encoding in certificate.');
+    }
     length = 0;
     for (let i = 0; i < numOctets; i += 1) {
-      length = (length << 8) | (bytes[pos++] ?? 0);
+      length = length * 256 + bytes[pos++]!;
     }
   }
+  if (length < 0 || pos + length > end) {
+    throw new Error('Truncated or out-of-bounds ASN.1 element length in certificate.');
+  }
   const headerLen = pos - offset;
-  const valEnd = Math.min(end, pos + length);
+  const valEnd = pos + length;
   const valueBytes = bytes.subarray(pos, valEnd);
   const isConstructed = (tag & 0x20) !== 0;
   const children: Asn1Node[] = [];
   if (isConstructed) {
     let cur = pos;
     while (cur < valEnd) {
-      const child = readAsn1(bytes, cur, valEnd);
+      const child = readAsn1(bytes, cur, valEnd, depth + 1);
+      const step = child.headerLen + child.length;
+      if (step <= 0) {
+        throw new Error('Malformed zero-length ASN.1 child element.');
+      }
       children.push(child);
-      cur += child.headerLen + child.length;
+      cur += step;
     }
   }
   return { tag, start: offset, headerLen, length, valueBytes, children };

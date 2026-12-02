@@ -6,7 +6,7 @@ import {
   toArrayBuffer,
   type LocalToolHandler,
 } from '../../tools/runner';
-import { parsePageRanges } from '../pdf';
+import { parsePageRanges, WorkerOffscreenCanvasFactory } from '../pdf';
 
 export interface OcrWordBox {
   text: string;
@@ -152,29 +152,6 @@ async function normalizeImageBlobForOcr(bytes: Uint8Array, mime: string): Promis
   return canvas.convertToBlob({ type: 'image/png' });
 }
 
-class PdfOcrCanvasFactory {
-  create(width: number, height: number) {
-    const canvas = new OffscreenCanvas(Math.max(1, width), Math.max(1, height));
-    const context = canvas.getContext('2d');
-    if (!context) {
-      throw new Error('Could not acquire 2D OffscreenCanvas context for PDF OCR.');
-    }
-    return { canvas, context };
-  }
-  reset(pair: { canvas: OffscreenCanvas }, width: number, height: number) {
-    pair.canvas.width = Math.max(1, width);
-    pair.canvas.height = Math.max(1, height);
-  }
-  destroy(pair: { canvas: OffscreenCanvas | null; context: unknown }) {
-    if (pair.canvas) {
-      pair.canvas.width = 0;
-      pair.canvas.height = 0;
-    }
-    pair.canvas = null;
-    pair.context = null;
-  }
-}
-
 async function rasterizePdfForOcr(
   pdfBytes: Uint8Array,
   pageRangeSpec: string,
@@ -191,27 +168,34 @@ async function rasterizePdfForOcr(
     data: new Uint8Array(pdfBytes),
     isOffscreenCanvasSupported: true,
     disableFontFace: true,
-    CanvasFactory: PdfOcrCanvasFactory,
+    CanvasFactory: WorkerOffscreenCanvasFactory,
   });
 
-  const pdf = await loadingTask.promise;
-  const pageIndices = parsePageRanges(
-    pageRangeSpec.trim().toLowerCase() === 'all' ? '' : pageRangeSpec,
-    pdf.numPages,
-  );
   const out: Array<{ pageNumber: number; blob: Blob }> = [];
 
   try {
+    const pdf = await loadingTask.promise;
+    const pageIndices = parsePageRanges(
+      pageRangeSpec.trim().toLowerCase() === 'all' ? '' : pageRangeSpec,
+      pdf.numPages,
+    );
+
     for (const zeroIdx of pageIndices) {
       const page = await pdf.getPage(zeroIdx + 1);
       const viewport = page.getViewport({ scale: 2.0 });
       const canvas = new OffscreenCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
-      await page.render({
-        canvas: canvas as unknown as HTMLCanvasElement,
-        viewport,
-      }).promise;
-      const blob = await canvas.convertToBlob({ type: 'image/png' });
-      out.push({ pageNumber: zeroIdx + 1, blob });
+      try {
+        await page.render({
+          canvas: canvas as unknown as HTMLCanvasElement,
+          viewport,
+        }).promise;
+        const blob = await canvas.convertToBlob({ type: 'image/png' });
+        out.push({ pageNumber: zeroIdx + 1, blob });
+      } finally {
+        page.cleanup?.();
+        canvas.width = 0;
+        canvas.height = 0;
+      }
     }
   } finally {
     await loadingTask.destroy();

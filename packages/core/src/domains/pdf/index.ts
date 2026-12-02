@@ -1,6 +1,6 @@
 import { degrees, PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import type { ScratchStorage } from '../../storage/opfs';
-import { buildZipOutputArtifact } from '../../tools/binary-helpers';
+import { buildZipOutputArtifact, normalizeWebPToPng } from '../../tools/binary-helpers';
 import {
   createDomainEngineApi,
   getInputBytes,
@@ -492,20 +492,6 @@ export const runPdfToImages: LocalToolHandler = async (jobId, inputs, rawParams,
     ),
   ];
 };
-
-async function normalizeWebPToPng(bytes: Uint8Array): Promise<Uint8Array> {
-  if (typeof createImageBitmap === 'undefined' || typeof OffscreenCanvas === 'undefined') {
-    throw new Error('Embedding WebP images into PDF requires OffscreenCanvas in the browser.');
-  }
-  const bitmap = await createImageBitmap(new Blob([toArrayBuffer(bytes)], { type: 'image/webp' }));
-  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Unable to acquire 2D canvas for WebP conversion.');
-  ctx.drawImage(bitmap, 0, 0);
-  bitmap.close();
-  const pngBlob = await canvas.convertToBlob({ type: 'image/png' });
-  return new Uint8Array(await pngBlob.arrayBuffer());
-}
 
 export const runImagesToPdf: LocalToolHandler = async (jobId, inputs, rawParams, onProgress) => {
   if (inputs.length === 0) throw new Error('Images to PDF requires at least one image.');

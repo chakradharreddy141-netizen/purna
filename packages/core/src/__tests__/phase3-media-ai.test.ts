@@ -15,7 +15,7 @@ import {
   parseWavPcm,
   VIDEO_HANDLERS,
 } from '../domains/media';
-import { PDF_HANDLERS } from '../domains/pdf';
+import { PDF_HANDLERS, WorkerOffscreenCanvasFactory } from '../domains/pdf';
 import { SPREADSHEETS_HANDLERS } from '../domains/spreadsheets';
 import { defaultConversionGraph } from '../graph/router';
 import { ALL_BUILTIN_TOOL_CONFIGS, CLOUD_TOOL_QUEUES, createBuiltinRegistry } from '..';
@@ -255,5 +255,51 @@ describe('Phase 3 Client Media, Subtitles, OCR & Guardrails', () => {
       executableOnly: true,
     });
     expect(srtToVtt?.hops.map((h) => h.toolId)).toEqual(['subtitle-convert-clean']);
+  });
+
+  it('provides pdf.js v6 OffscreenCanvasFactory methods including getNoAlphaContext for PDF OCR and rendering', () => {
+    const contextCalls: Array<{ type: string; options?: Record<string, unknown> }> = [];
+    const OriginalOffscreenCanvas = globalThis.OffscreenCanvas;
+
+    class MockOffscreenCanvas {
+      width: number;
+      height: number;
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+      }
+      getContext(type: string, options?: Record<string, unknown>) {
+        contextCalls.push({ type, options });
+        return { canvas: this };
+      }
+    }
+
+    (globalThis as unknown as { OffscreenCanvas: unknown }).OffscreenCanvas = MockOffscreenCanvas;
+    try {
+      const factory = new WorkerOffscreenCanvasFactory();
+      const created = factory.create(120, 80);
+      expect(created.canvas.width).toBe(120);
+      expect(created.canvas.height).toBe(80);
+      expect(typeof factory.getNoAlphaContext).toBe('function');
+      expect(typeof factory._createCanvas).toBe('function');
+
+      const noAlphaCtx = factory.getNoAlphaContext(created.canvas);
+      expect(noAlphaCtx).toBeTruthy();
+      expect(contextCalls).toContainEqual({
+        type: '2d',
+        options: { alpha: false, willReadFrequently: true },
+      });
+
+      factory.reset(created, 240, 160);
+      expect(created.canvas.width).toBe(240);
+      expect(created.canvas.height).toBe(160);
+
+      factory.destroy(created);
+      expect(created.canvas).toBeNull();
+      expect(created.context).toBeNull();
+    } finally {
+      (globalThis as unknown as { OffscreenCanvas: unknown }).OffscreenCanvas =
+        OriginalOffscreenCanvas;
+    }
   });
 });

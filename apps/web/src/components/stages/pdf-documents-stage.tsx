@@ -30,7 +30,7 @@ export function PdfDocumentsStage({
 
     for (const item of items) {
       const buf = item.bytes;
-      if (!buf || summaries.has(buf)) continue;
+      if (!buf) continue;
 
       void renderPdfThumbnails(buf, { maxPages: 1, scale: 0.3 })
         .then((bundle) => {
@@ -51,7 +51,7 @@ export function PdfDocumentsStage({
     return () => {
       cancelled = true;
     };
-  }, [items, summaries]);
+  }, [items]);
 
   if (items.length === 0) return null;
 

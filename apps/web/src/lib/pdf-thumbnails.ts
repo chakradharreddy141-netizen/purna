@@ -24,12 +24,16 @@ async function renderPageDataUrl(
   scale: number,
 ): Promise<string> {
   const page = await doc.getPage(pageNum);
-  const viewport = page.getViewport({ scale });
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.ceil(viewport.width));
-  canvas.height = Math.max(1, Math.ceil(viewport.height));
-  await page.render({ canvas, viewport }).promise;
-  return canvas.toDataURL('image/png');
+  try {
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.ceil(viewport.width));
+    canvas.height = Math.max(1, Math.ceil(viewport.height));
+    await page.render({ canvas, viewport }).promise;
+    return canvas.toDataURL('image/png');
+  } finally {
+    page.cleanup?.();
+  }
 }
 
 /** Render page thumbnails for a PDF buffer locally, memoized by buffer identity and options. */
@@ -52,8 +56,8 @@ export function renderPdfThumbnails(
 
   const task = (async () => {
     const loadingTask = await loadPdfDocument(pdfBytes);
-    const doc = await loadingTask.promise;
     try {
+      const doc = await loadingTask.promise;
       const limit = Math.min(doc.numPages, maxPages);
       const pages: RenderedPdfPage[] = [];
       for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {
@@ -83,8 +87,8 @@ export async function renderPdfSinglePage(
   scale = 1.25,
 ): Promise<string> {
   const loadingTask = await loadPdfDocument(pdfBytes);
-  const doc = await loadingTask.promise;
   try {
+    const doc = await loadingTask.promise;
     const bounded = Math.min(Math.max(1, pageNumber), doc.numPages);
     return await renderPageDataUrl(doc, bounded, scale);
   } finally {

@@ -54,10 +54,10 @@ export const EBOOKS_FONTS_PHASE2B_CATALOG: ToolConfig[] = [
   {
     id: 'cbz-comic-toolkit',
     name: 'CBZ Comic Book Inspector & Converter',
-    description: 'Inspect .cbz comic page order, convert CBZ comics to PDF, or pack PNG/JPG pages into a .cbz file.',
+    description: 'Inspect .cbz comic page order, convert CBZ comics to PDF, or pack PNG/JPG/WebP pages into a .cbz file.',
     keywords: ['cbz', 'comic', 'manga', 'pdf', 'images', 'ebook'],
     domain: 'ebooks',
-    acceptedInputs: ['application/x-cbz', 'application/zip', 'image/png', 'image/jpeg'],
+    acceptedInputs: ['application/x-cbz', 'application/zip', 'image/png', 'image/jpeg', 'image/webp'],
     outputFormats: ['application/pdf', 'application/x-cbz', 'application/json'],
     supportsRawTextInput: false,
     interactiveMode: 'standard',

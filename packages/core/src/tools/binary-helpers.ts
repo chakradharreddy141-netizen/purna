@@ -147,3 +147,21 @@ export function buildZipOutputArtifact(
     },
   };
 }
+
+/** Decode a WebP image into lossless PNG bytes via OffscreenCanvas for libraries without native WebP support. */
+export async function normalizeWebPToPng(bytes: Uint8Array): Promise<Uint8Array> {
+  if (typeof createImageBitmap === 'undefined' || typeof OffscreenCanvas === 'undefined') {
+    throw new Error('Decoding WebP images requires OffscreenCanvas in the browser.');
+  }
+  const bitmap = await createImageBitmap(new Blob([toArrayBuffer(bytes)], { type: 'image/webp' }));
+  try {
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Unable to acquire 2D canvas for WebP conversion.');
+    ctx.drawImage(bitmap, 0, 0);
+    const pngBlob = await canvas.convertToBlob({ type: 'image/png' });
+    return new Uint8Array(await pngBlob.arrayBuffer());
+  } finally {
+    bitmap.close();
+  }
+}

@@ -155,8 +155,8 @@ export const PHASE2_EXECUTABLE_EDGES: ConversionEdge[] = [
     toMime: 'image/avif',
     toolId: 'image-convert',
     engineTarget: 'wasm-worker',
-    label: 'PNG -> AVIF (wasm-vips)',
-    executableInCurrentPhase: true,
+    label: 'PNG -> AVIF (CLI libheif)',
+    executableInCurrentPhase: false,
   },
 
   // Spreadsheets & Data (XLSX <-> CSV <-> TSV <-> JSON <-> Parquet)

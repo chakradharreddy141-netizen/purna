@@ -76,16 +76,13 @@ jobs:
 
           docker run -d --name ci-minio \
             --network purna_ci_egress \
-            -v /tmp/ci-minio-certs:/root/.minio/certs:ro \
-            -e MINIO_ROOT_USER=purna_ci_ak \
-            -e MINIO_ROOT_PASSWORD=purna_ci_sk_secret \
-            -e MINIO_API_CORS_ALLOW_ORIGIN="https://purna-phi.vercel.app" \
-            minio/minio:RELEASE.2025-02-18T16-25-55Z server /data
+            -v /tmp/ci-minio-certs:/certs:ro \
+            motoserver/moto:5.2.6 -p 9000 -c /certs/public.crt -k /certs/private.key
 
           for i in $(seq 1 30); do
             if docker run --rm --network purna_ci_egress \
               -v /tmp/ci-minio-certs/public.crt:/tmp/ca.crt:ro \
-              purna-ci-base python -c "import ssl, urllib.request; ctx=ssl.create_default_context(cafile='/tmp/ca.crt'); urllib.request.urlopen('https://ci-minio:9000/minio/health/live', context=ctx, timeout=2)" >/dev/null 2>&1; then
+              purna-ci-base python -c "import ssl, urllib.request; ctx=ssl.create_default_context(cafile='/tmp/ca.crt'); urllib.request.urlopen('https://ci-minio:9000/moto-api/', context=ctx, timeout=2)" >/dev/null 2>&1; then
               break
             fi
             sleep 1

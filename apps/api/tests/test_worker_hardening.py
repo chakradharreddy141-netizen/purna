@@ -556,14 +556,14 @@ def test_ai_worker_upload_traversal_size_cap_caching_and_openai_fix(
 def test_compose_yaml_and_caddy_hardening() -> None:
     dev_compose = yaml.safe_load((_REPO_ROOT / "infra" / "docker-compose.yml").read_text(encoding="utf-8"))
     assert dev_compose["services"]["redis"]["image"] == "redis:7.4.2-alpine"
-    assert dev_compose["services"]["minio"]["image"] == "minio/minio:RELEASE.2025-02-18T16-25-55Z"
+    assert dev_compose["services"]["minio"]["image"] == "rustfs/rustfs:1.0.7"
     for svc in ("api", "worker-docs", "worker-media", "janitor"):
         assert "SIGNING_SECRET" in dev_compose["services"][svc]["environment"]
 
     prod_compose = yaml.safe_load((_REPO_ROOT / "infra" / "docker-compose.prod.yml").read_text(encoding="utf-8"))
     assert prod_compose["services"]["redis"]["image"] == "redis:7.4.2-alpine"
     assert prod_compose["services"]["caddy"]["image"] == "caddy:2.9.1-alpine"
-    assert prod_compose["services"]["minio"]["image"] == "minio/minio:RELEASE.2025-02-18T16-25-55Z"
+    assert prod_compose["services"]["minio"]["image"] == "rustfs/rustfs:1.0.7"
     assert "internal_net" in prod_compose["services"]["minio"]["networks"]
     assert prod_compose["networks"]["internal_net"]["internal"] is True
 

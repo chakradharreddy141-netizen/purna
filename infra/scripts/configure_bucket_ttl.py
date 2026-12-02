@@ -88,10 +88,10 @@ def configure_bucket() -> None:
             print(f"Configured bucket '{bucket}' CORS policy for {len(cors_origins)} origin(s).")
         except ClientError as exc:
             err_code = str(exc.response.get("Error", {}).get("Code", "")) if isinstance(exc.response, dict) else ""
-            is_minio = "minio" in (endpoint or "").lower()
-            if is_minio and err_code == "NotImplemented":
+            is_local_s3 = any(tok in (endpoint or "").lower() for tok in ("minio", "rustfs"))
+            if is_local_s3 and err_code == "NotImplemented":
                 print(
-                    f"Info: MinIO handles CORS via MINIO_API_CORS_ALLOW_ORIGIN for bucket '{bucket}'.",
+                    f"Info: local S3 service handles CORS via container env for bucket '{bucket}'.",
                     file=sys.stderr,
                 )
             else:

@@ -3,39 +3,26 @@
 import {
   buildDefaultParams,
   CLOUD_TOOL_QUEUES,
-  detectDeviceTelemetry,
-  evaluateLocalGuardrail,
-  resolvePrivacyStatus,
   resolveToolTier,
-  type DeviceTelemetry,
   type ToolConfig,
   type WorkerInputPayload,
-  type WorkerOutputArtifact,
-  type WorkerProgressEvent,
 } from '@purna/core';
 import { AlertTriangle, ArrowLeft, Play, Square } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ParameterPanel } from '@/components/parameter-panel';
 import { PrivacyBadge } from '@/components/privacy-badge';
 import type { PdfPageOp } from '@/components/stages/pdf-pages-stage';
 import { OutputRenderer } from '@/components/workspace/output-renderer';
 import { ToolStagingZone } from '@/components/workspace/tool-staging-zone';
-import { cancelCloudToolJob } from '@/lib/cloud-client';
-import { runCloudJobWithFallback } from '@/lib/cloud-fallback';
+import { useToolExecution } from '@/hooks/use-tool-execution';
 import {
   fileToStagedItem,
   rawTextToStagedItem,
   usePipeStore,
   type StagedInputItem,
 } from '@/lib/pipe-store';
-import {
-  cancelLocalToolJob,
-  downloadArtifact,
-  isJobCancelledError,
-  runLocalToolJob,
-} from '@/lib/worker-client';
 
 const PdfPagesStage = dynamic(
   () => import('@/components/stages/pdf-pages-stage').then((m) => m.PdfPagesStage),
@@ -58,6 +45,16 @@ interface ToolWorkspaceProps {
 
 function estimateUtf8Bytes(text: string): number {
   return text.length === 0 ? 0 : text.length * 2;
+}
+
+function toWorkerInputPayload(item: StagedInputItem): WorkerInputPayload {
+  return {
+    id: item.id,
+    name: item.name,
+    mime: item.detected.mime,
+    bytes: item.bytes,
+    rawText: item.rawText,
+  };
 }
 
 export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
@@ -93,32 +90,6 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
   const [params, setParams] = useState<Record<string, unknown>>(() =>
     buildDefaultParams(tool),
   );
-  const [running, setRunning] = useState(false);
-  const [progress, setProgress] = useState<WorkerProgressEvent | null>(null);
-  const [activeJobId, setActiveJobId] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [outputs, setOutputs] = useState<WorkerOutputArtifact[]>([]);
-  const [durationMs, setDurationMs] = useState<number | null>(null);
-  const [forceLocalOverride, setForceLocalOverride] = useState(false);
-  const [preferCloudForHybrid, setPreferCloudForHybrid] = useState(false);
-  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
-  const [telemetry, setTelemetry] = useState<DeviceTelemetry>({
-    isMobile: false,
-    deviceMemoryGB: 8,
-    hardwareConcurrency: 4,
-    crossOriginIsolated: false,
-  });
-  const cloudAbortRef = useRef<AbortController | null>(null);
-  const localAbortRef = useRef<AbortController | null>(null);
-  const remoteJobIdRef = useRef<string | null>(null);
-  const remoteJobTokenRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    const syncTelemetry = () => setTelemetry(detectDeviceTelemetry());
-    syncTelemetry();
-    window.addEventListener('resize', syncTelemetry);
-    return () => window.removeEventListener('resize', syncTelemetry);
-  }, []);
 
   const totalBytes = useMemo(() => {
     if (isDualSlot) {
@@ -133,44 +104,58 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
     return stagedItems.reduce((sum, item) => sum + item.size, 0);
   }, [isDualSlot, slotAItem, slotBItem, slotAText, slotBText, inputMode, stagedItems, rawPasteText]);
 
-  const guardrailDecision = useMemo(
-    () => evaluateLocalGuardrail(tool, totalBytes, forceLocalOverride, telemetry),
-    [tool, totalBytes, forceLocalOverride, telemetry],
-  );
+  const buildWorkerInputs = useCallback((): WorkerInputPayload[] => {
+    if (isDualSlot) {
+      const leftItem =
+        slotAItem ??
+        (slotAText.length > 0 ? rawTextToStagedItem(slotAText, 'original.txt', 'paste') : null);
+      const rightItem =
+        slotBItem ??
+        (slotBText.length > 0 ? rawTextToStagedItem(slotBText, 'modified.txt', 'paste') : null);
 
-  const hasCloudBackend = Boolean(CLOUD_TOOL_QUEUES[tool.id]);
-  const executionRoute: 'local' | 'cloud' = useMemo(() => {
-    if (tool.engineTarget === 'cloud-queue') return 'cloud';
-    if (tool.engineTarget === 'hybrid' && hasCloudBackend) {
-      if (guardrailDecision.recommendedMode === 'cloud-recommended') return 'cloud';
-      if (guardrailDecision.recommendedMode === 'override-available' && !forceLocalOverride) {
-        return 'cloud';
-      }
-      if (preferCloudForHybrid) return 'cloud';
+      const list: StagedInputItem[] = [];
+      if (leftItem) list.push(leftItem);
+      if (rightItem) list.push(rightItem);
+      return list.map(toWorkerInputPayload);
     }
-    return 'local';
-  }, [tool.engineTarget, hasCloudBackend, guardrailDecision.recommendedMode, forceLocalOverride, preferCloudForHybrid]);
 
-  const privacyStatus = useMemo(() => {
-    if (executionRoute === 'cloud') {
-      return {
-        mode: 'cloud' as const,
-        label: 'Encrypted cloud conversion (auto-deleted in 60m)',
-      };
+    if (stagedItems.length > 0) {
+      return stagedItems.map(toWorkerInputPayload);
     }
-    if (forceLocalOverride && guardrailDecision.canOverrideLocally) {
-      return {
-        mode: 'local' as const,
-        label: 'Processed locally on your device (override active)',
-      };
-    }
-    return resolvePrivacyStatus(tool, totalBytes, telemetry.isMobile);
-  }, [executionRoute, forceLocalOverride, guardrailDecision.canOverrideLocally, tool, totalBytes, telemetry.isMobile]);
 
-  const resetRouteOverrides = useCallback(() => {
-    setForceLocalOverride(false);
-    setPreferCloudForHybrid(false);
-  }, []);
+    if (tool.supportsRawTextInput && rawPasteText.trim().length > 0) {
+      return [toWorkerInputPayload(rawTextToStagedItem(rawPasteText, 'pasted-input.txt', 'paste'))];
+    }
+
+    return [];
+  }, [isDualSlot, slotAItem, slotAText, slotBItem, slotBText, stagedItems, tool.supportsRawTextInput, rawPasteText]);
+
+  const {
+    running,
+    progress,
+    errorMsg,
+    setErrorMsg,
+    outputs,
+    durationMs,
+    fallbackNotice,
+    forceLocalOverride,
+    setForceLocalOverride,
+    setPreferCloudForHybrid,
+    resetRouteOverrides,
+    guardrailDecision,
+    hasCloudBackend,
+    executionRoute,
+    privacyStatus,
+    handleRun,
+    handleCancel,
+    handleSelectiveArchiveExtract,
+  } = useToolExecution({
+    tool,
+    totalBytes,
+    params,
+    buildWorkerInputs,
+    onCompleted: recordCompletedStep,
+  });
 
   const handleParamChange = useCallback((key: string, value: unknown) => {
     setParams((prev) => ({ ...prev, [key]: value }));
@@ -202,7 +187,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
         setErrorMsg((err as Error).message || 'Failed to read selected file.');
       }
     },
-    [tool.inputSlots.max, resetRouteOverrides],
+    [tool.inputSlots.max, resetRouteOverrides, setErrorMsg],
   );
 
   const moveItem = (index: number, delta: -1 | 1) => {
@@ -256,54 +241,6 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
     setSlotBText(slotAText);
   };
 
-  const buildWorkerInputs = useCallback((): WorkerInputPayload[] => {
-    if (isDualSlot) {
-      const leftItem =
-        slotAItem ??
-        (slotAText.length > 0 ? rawTextToStagedItem(slotAText, 'original.txt', 'paste') : null);
-      const rightItem =
-        slotBItem ??
-        (slotBText.length > 0 ? rawTextToStagedItem(slotBText, 'modified.txt', 'paste') : null);
-
-      const list: StagedInputItem[] = [];
-      if (leftItem) list.push(leftItem);
-      if (rightItem) list.push(rightItem);
-
-      return list.map((item) => ({
-        id: item.id,
-        name: item.name,
-        mime: item.detected.mime,
-        bytes: item.bytes,
-        rawText: item.rawText,
-      }));
-    }
-
-    if (stagedItems.length > 0) {
-      return stagedItems.map((item) => ({
-        id: item.id,
-        name: item.name,
-        mime: item.detected.mime,
-        bytes: item.bytes,
-        rawText: item.rawText,
-      }));
-    }
-
-    if (tool.supportsRawTextInput && rawPasteText.trim().length > 0) {
-      const item = rawTextToStagedItem(rawPasteText, 'pasted-input.txt', 'paste');
-      return [
-        {
-          id: item.id,
-          name: item.name,
-          mime: item.detected.mime,
-          bytes: item.bytes,
-          rawText: item.rawText,
-        },
-      ];
-    }
-
-    return [];
-  }, [isDualSlot, slotAItem, slotAText, slotBItem, slotBText, stagedItems, tool.supportsRawTextInput, rawPasteText]);
-
   const canRun = useMemo(() => {
     if (running) return false;
     if (isDualSlot) {
@@ -327,130 +264,6 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
     tool.supportsRawTextInput,
     rawPasteText,
   ]);
-
-  const handleRun = async () => {
-    const workerInputs = buildWorkerInputs();
-    if (workerInputs.length < tool.inputSlots.min) {
-      setErrorMsg(`Please provide at least ${tool.inputSlots.min} input(s) before running.`);
-      return;
-    }
-
-    const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    setActiveJobId(jobId);
-    setRunning(true);
-    setErrorMsg(null);
-    setFallbackNotice(null);
-    setProgress({
-      jobId,
-      stage: 'reading',
-      percent: 5,
-      message: executionRoute === 'cloud' ? 'Connecting to encrypted cloud queue' : 'Preparing local worker',
-    });
-
-    try {
-      if (executionRoute === 'cloud') {
-        const controller = new AbortController();
-        cloudAbortRef.current = controller;
-        remoteJobIdRef.current = null;
-        remoteJobTokenRef.current = null;
-        const result = await runCloudJobWithFallback(
-          {
-            jobId,
-            toolId: tool.id,
-            inputs: workerInputs,
-            params,
-          },
-          (evt) => setProgress(evt),
-          (rid, token) => {
-            remoteJobIdRef.current = rid;
-            remoteJobTokenRef.current = token ?? null;
-          },
-          controller.signal,
-        );
-        if (result.fallbackNotice) {
-          setFallbackNotice(result.fallbackNotice);
-        }
-        setOutputs(result.outputs);
-        setDurationMs(result.durationMs);
-        recordCompletedStep(tool.id, tool.name, params);
-      } else {
-        const controller = new AbortController();
-        localAbortRef.current = controller;
-        const result = await runLocalToolJob(
-          tool.domain,
-          {
-            jobId,
-            toolId: tool.id,
-            inputs: workerInputs,
-            params,
-          },
-          (evt) => setProgress(evt),
-          controller.signal,
-        );
-        setOutputs(result.outputs);
-        setDurationMs(result.durationMs);
-        recordCompletedStep(tool.id, tool.name, params);
-      }
-    } catch (error) {
-      if (
-        isJobCancelledError(error) ||
-        cloudAbortRef.current?.signal.aborted ||
-        localAbortRef.current?.signal.aborted
-      ) {
-        return;
-      }
-      setErrorMsg((error as Error).message || 'Processing failed.');
-    } finally {
-      cloudAbortRef.current = null;
-      localAbortRef.current = null;
-      remoteJobIdRef.current = null;
-      remoteJobTokenRef.current = null;
-      setRunning(false);
-      setActiveJobId(null);
-      setProgress(null);
-    }
-  };
-
-  const handleCancel = async () => {
-    if (!activeJobId) return;
-    if (cloudAbortRef.current) {
-      cloudAbortRef.current.abort();
-      if (remoteJobIdRef.current) {
-        await cancelCloudToolJob(remoteJobIdRef.current, remoteJobTokenRef.current ?? undefined);
-      }
-    } else {
-      localAbortRef.current?.abort();
-      await cancelLocalToolJob(tool.domain, activeJobId);
-    }
-    setRunning(false);
-    setActiveJobId(null);
-    setProgress(null);
-  };
-
-  const handleSelectiveArchiveExtract = useCallback(
-    async (entryPath: string) => {
-      const workerInputs = buildWorkerInputs();
-      if (workerInputs.length === 0) return;
-      try {
-        const jobId = `extract-${Date.now()}`;
-        const res = await runLocalToolJob('archives', {
-          jobId,
-          toolId: 'archive-extract',
-          inputs: workerInputs,
-          params: { filterPattern: entryPath },
-        });
-        const first = res.outputs[0];
-        if (first) {
-          downloadArtifact(first);
-        }
-      } catch (error) {
-        if (!isJobCancelledError(error)) {
-          setErrorMsg((error as Error).message || 'Archive entry extraction failed.');
-        }
-      }
-    },
-    [buildWorkerInputs],
-  );
 
   const firstPdfBytes =
     tool.interactiveMode === 'pdf-pages' && stagedItems[0]?.detected.mime === 'application/pdf'

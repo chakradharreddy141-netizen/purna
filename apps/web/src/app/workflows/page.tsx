@@ -1,14 +1,6 @@
 'use client';
 
-import {
-  buildDefaultParams,
-  defaultRegistry,
-  evaluateLocalGuardrail,
-  type PipelineProgressUpdate,
-  type WorkerOutputArtifact,
-  type WorkflowRecipe,
-  type WorkflowStep,
-} from '@purna/core';
+import { defaultRegistry } from '@purna/core';
 import {
   ArrowDown,
   ArrowLeft,
@@ -29,37 +21,48 @@ import {
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { ParameterPanel } from '@/components/parameter-panel';
+import { useWorkflowBatch } from '@/hooks/use-workflow-batch';
 import { getCloudApiBase } from '@/lib/cloud-client';
 import { detectNativeRuntime, shareOrDownloadArtifact, type NativeRuntimeInfo } from '@/lib/native-bridge';
-import { fileToStagedItem, type StagedInputItem } from '@/lib/pipe-store';
-import { executeRecipeStepsInBrowser } from '@/lib/pipeline-executor';
-import { isJobCancelledError, JobCancelledError } from '@/lib/worker-client';
-import {
-  deleteWorkflowRecipe,
-  exportRecipeAsJson,
-  getSupabaseSyncStatus,
-  importRecipeFromJson,
-  listWorkflowRecipes,
-  saveWorkflowRecipe,
-  syncRecipeToSupabase,
-} from '@/lib/workflow-store';
 
 export default function WorkflowsPage() {
-  const [recipes, setRecipes] = useState<WorkflowRecipe[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [draftName, setDraftName] = useState('');
-  const [draftDesc, setDraftDesc] = useState('');
-  const [draftSteps, setDraftSteps] = useState<WorkflowStep[]>([]);
-  const [expandedStepId, setExpandedStepId] = useState<string | null>(null);
-  const [stepToAdd, setStepToAdd] = useState('data-formatter');
-
-  const [batchFiles, setBatchFiles] = useState<StagedInputItem[]>([]);
-  const [batchRunning, setBatchRunning] = useState(false);
-  const [batchProgress, setBatchProgress] = useState<PipelineProgressUpdate | null>(null);
-  const [batchOutputs, setBatchOutputs] = useState<WorkerOutputArtifact[]>([]);
-  const [batchError, setBatchError] = useState<string | null>(null);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [statusError, setStatusError] = useState<string | null>(null);
+  const {
+    recipes,
+    selectedId,
+    draftName,
+    setDraftName,
+    draftDesc,
+    setDraftDesc,
+    draftSteps,
+    expandedStepId,
+    setExpandedStepId,
+    stepToAdd,
+    setStepToAdd,
+    batchFiles,
+    batchRunning,
+    batchProgress,
+    batchOutputs,
+    batchError,
+    statusMsg,
+    statusError,
+    allTools,
+    supabaseStatus,
+    selectRecipe,
+    createNewDraft,
+    addStep,
+    updateStepParam,
+    moveStep,
+    removeStep,
+    handleSave,
+    handleDelete,
+    handleExport,
+    handleImportFile,
+    handleSyncSelected,
+    handleAddBatchFiles,
+    removeBatchFile,
+    handleRunBatch,
+    handleCancelBatch,
+  } = useWorkflowBatch();
 
   const [aiStatus, setAiStatus] = useState<{ configured: boolean; hint: string } | null>(null);
   const [aiInputText, setAiInputText] = useState('');
@@ -70,55 +73,9 @@ export default function WorkflowsPage() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
-  const batchAbortRef = useRef<AbortController | null>(null);
-  const allTools = defaultRegistry.listAll();
-  const supabaseStatus = getSupabaseSyncStatus();
-
-  const loadRecipes = async (preferredSelectedId: string | null | undefined = selectedId) => {
-    const list = await listWorkflowRecipes();
-    setRecipes(list);
-
-    const match = preferredSelectedId ? list.find((r) => r.id === preferredSelectedId) : undefined;
-    if (match) {
-      setSelectedId(match.id);
-      return;
-    }
-
-    if (list.length > 0 && !preferredSelectedId) {
-      const first = list[0]!;
-      setSelectedId(first.id);
-      setDraftName(first.name);
-      setDraftDesc(first.description);
-      setDraftSteps(first.steps);
-      setExpandedStepId(null);
-    } else if (list.length === 0) {
-      setSelectedId(null);
-      setDraftName('');
-      setDraftDesc('');
-      setDraftSteps([]);
-      setExpandedStepId(null);
-    }
-  };
 
   useEffect(() => {
     let active = true;
-    void listWorkflowRecipes()
-      .then((list) => {
-        if (!active) return;
-        setRecipes(list);
-        if (list.length > 0) {
-          const first = list[0]!;
-          setSelectedId((prev) => prev ?? first.id);
-          setDraftName((prev) => prev || first.name);
-          setDraftDesc((prev) => prev || first.description);
-          setDraftSteps((prev) => (prev.length > 0 ? prev : first.steps));
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setStatusError('Unable to load saved workflow recipes from local browser storage.');
-        }
-      });
     void detectNativeRuntime().then((info) => {
       if (active) setNativeInfo(info);
     });
@@ -150,214 +107,6 @@ export default function WorkflowsPage() {
       active = false;
     };
   }, []);
-
-  const selectRecipe = (recipe: WorkflowRecipe) => {
-    setSelectedId(recipe.id);
-    setDraftName(recipe.name);
-    setDraftDesc(recipe.description);
-    setDraftSteps(recipe.steps);
-    setExpandedStepId(null);
-    setBatchOutputs([]);
-    setBatchError(null);
-    setStatusError(null);
-  };
-
-  const createNewDraft = () => {
-    setSelectedId(null);
-    setDraftName('New Automation Pipeline');
-    setDraftDesc('Custom multi-step batch pipeline');
-    setDraftSteps([]);
-    setExpandedStepId(null);
-    setBatchOutputs([]);
-    setBatchError(null);
-    setStatusMsg(null);
-    setStatusError(null);
-  };
-
-  const addStep = () => {
-    const tool = defaultRegistry.getById(stepToAdd);
-    if (!tool) return;
-    const stepId = `step-${Date.now()}-${draftSteps.length}`;
-    setDraftSteps((prev) => [
-      ...prev,
-      {
-        id: stepId,
-        toolId: tool.id,
-        label: tool.name,
-        params: buildDefaultParams(tool),
-      },
-    ]);
-    if (tool.parameterSchema.length > 0) {
-      setExpandedStepId(stepId);
-    }
-  };
-
-  const updateStepParam = (stepId: string, key: string, value: unknown) => {
-    setDraftSteps((prev) =>
-      prev.map((step) =>
-        step.id === stepId
-          ? { ...step, params: { ...(step.params ?? {}), [key]: value } }
-          : step,
-      ),
-    );
-  };
-
-  const moveStep = (idx: number, delta: -1 | 1) => {
-    const target = idx + delta;
-    if (target < 0 || target >= draftSteps.length) return;
-    setDraftSteps((prev) => {
-      const next = [...prev];
-      const [moved] = next.splice(idx, 1);
-      if (moved) next.splice(target, 0, moved);
-      return next;
-    });
-  };
-
-  const handleSave = async () => {
-    if (draftSteps.length === 0) return;
-    setStatusError(null);
-    setStatusMsg(null);
-    try {
-      const now = new Date().toISOString();
-      const id = selectedId || `wf-${Date.now()}`;
-      const existing = recipes.find((r) => r.id === id);
-      const saved = await saveWorkflowRecipe({
-        id,
-        name: draftName.trim() || 'Untitled Workflow',
-        description: draftDesc.trim(),
-        createdAt: existing?.createdAt ?? now,
-        updatedAt: now,
-        steps: draftSteps,
-      });
-      setSelectedId(saved.id);
-      await loadRecipes(saved.id);
-      setStatusMsg(`Saved "${saved.name}" cleanly to local IndexedDB.`);
-    } catch (err) {
-      setStatusError((err as Error).message || 'Failed to save workflow recipe.');
-    }
-  };
-
-  const handleDelete = async (id: string) => {
-    setStatusError(null);
-    setStatusMsg(null);
-    try {
-      await deleteWorkflowRecipe(id);
-      const nextSelectedId = selectedId === id ? null : selectedId;
-      if (selectedId === id) {
-        setSelectedId(null);
-        setDraftName('');
-        setDraftDesc('');
-        setDraftSteps([]);
-        setExpandedStepId(null);
-      }
-      await loadRecipes(nextSelectedId);
-      setStatusMsg('Deleted workflow recipe.');
-    } catch (err) {
-      setStatusError((err as Error).message || 'Failed to delete workflow recipe.');
-    }
-  };
-
-  const handleExport = () => {
-    if (draftSteps.length === 0) return;
-    const now = new Date().toISOString();
-    const json = exportRecipeAsJson({
-      id: selectedId || `wf-${Date.now()}`,
-      name: draftName.trim() || 'Exported Workflow',
-      description: draftDesc.trim(),
-      createdAt: now,
-      updatedAt: now,
-      steps: draftSteps,
-    });
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${(draftName.trim() || 'workflow').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.purna-workflow.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
-
-  const handleImportFile = async (files: FileList | null) => {
-    const f = files?.[0];
-    if (!f) return;
-    setStatusError(null);
-    setStatusMsg(null);
-    try {
-      const text = await f.text();
-      const imported = await importRecipeFromJson(text);
-      await loadRecipes(imported.id);
-      selectRecipe(imported);
-      setStatusMsg(`Imported "${imported.name}" (${imported.steps.length} steps).`);
-    } catch (err) {
-      setStatusError((err as Error).message || 'Invalid workflow recipe JSON file.');
-    }
-  };
-
-  const handleRunBatch = async () => {
-    if (batchFiles.length === 0 || draftSteps.length === 0) return;
-    const controller = new AbortController();
-    batchAbortRef.current = controller;
-    setBatchRunning(true);
-    setBatchError(null);
-    setStatusMsg(null);
-    setBatchOutputs([]);
-
-    try {
-      const results: WorkerOutputArtifact[] = [];
-      for (const item of batchFiles) {
-        if (controller.signal.aborted) {
-          throw new JobCancelledError('Batch workflow cancelled.');
-        }
-
-        for (const step of draftSteps) {
-          const tool = defaultRegistry.getById(step.toolId);
-          if (tool && tool.engineTarget !== 'cloud-queue') {
-            const guardrail = evaluateLocalGuardrail(tool, item.size, false);
-            if (guardrail.recommendedMode === 'cloud-recommended') {
-              throw new Error(`${item.name}: ${guardrail.reason}`);
-            }
-          }
-        }
-
-        const res = await executeRecipeStepsInBrowser({
-          steps: draftSteps.map((s) => ({
-            toolId: s.toolId,
-            label: s.label,
-            params: s.params,
-          })),
-          initialInputs: [
-            {
-              id: item.id,
-              name: item.name,
-              mime: item.detected.mime,
-              bytes: item.bytes,
-              rawText: item.rawText,
-            },
-          ],
-          onProgress: (upd) => setBatchProgress(upd),
-          signal: controller.signal,
-        });
-        results.push(res.finalArtifact);
-      }
-      setBatchOutputs(results);
-    } catch (err) {
-      if (isJobCancelledError(err) || controller.signal.aborted) {
-        setStatusMsg('Batch workflow run cancelled.');
-        return;
-      }
-      setBatchError((err as Error).message || 'Batch workflow execution failed.');
-    } finally {
-      batchAbortRef.current = null;
-      setBatchRunning(false);
-      setBatchProgress(null);
-    }
-  };
-
-  const handleCancelBatch = () => {
-    batchAbortRef.current?.abort();
-  };
 
   const handleRunAiDocument = async () => {
     if (!aiInputText.trim()) return;
@@ -500,19 +249,7 @@ export default function WorkflowsPage() {
                 {supabaseStatus.configured && selectedId && (
                   <button
                     type="button"
-                    onClick={() => {
-                      const r = recipes.find((x) => x.id === selectedId);
-                      if (!r) return;
-                      setStatusError(null);
-                      void syncRecipeToSupabase(r)
-                        .then((res) => {
-                          if (res.ok) setStatusMsg(res.message);
-                          else setStatusError(res.message);
-                        })
-                        .catch((err) => {
-                          setStatusError((err as Error).message || 'Supabase sync failed.');
-                        });
-                    }}
+                    onClick={handleSyncSelected}
                     className="inline-flex min-h-[34px] items-center gap-1.5 rounded border px-3 text-xs font-medium"
                     style={{ borderColor: 'var(--border)' }}
                   >
@@ -619,10 +356,7 @@ export default function WorkflowsPage() {
                         <button
                           type="button"
                           aria-label={`Remove step ${idx + 1}`}
-                          onClick={() => {
-                            if (expandedStepId === step.id) setExpandedStepId(null);
-                            setDraftSteps((p) => p.filter((s) => s.id !== step.id));
-                          }}
+                          onClick={() => removeStep(step.id)}
                           className="inline-flex h-8 w-8 items-center justify-center rounded hover:bg-[var(--bg-surface)]"
                           style={{ color: 'var(--ink-muted)' }}
                         >
@@ -696,20 +430,11 @@ export default function WorkflowsPage() {
                 multiple
                 className="sr-only"
                 aria-label="Upload batch input files"
-                onChange={async (e) => {
+                onChange={(e) => {
                   const inputEl = e.currentTarget;
-                  const picked = Array.from(inputEl.files ?? []);
-                  try {
-                    if (picked.length > 0) {
-                      const items = await Promise.all(picked.map((f) => fileToStagedItem(f, 'upload')));
-                      setBatchFiles((prev) => [...prev, ...items]);
-                      setBatchError(null);
-                    }
-                  } catch (err) {
-                    setBatchError((err as Error).message || 'Failed to read batch input file.');
-                  } finally {
+                  void handleAddBatchFiles(inputEl.files).finally(() => {
                     inputEl.value = '';
-                  }
+                  });
                 }}
               />
               <button
@@ -735,7 +460,7 @@ export default function WorkflowsPage() {
                     <button
                       type="button"
                       disabled={batchRunning}
-                      onClick={() => setBatchFiles((prev) => prev.filter((item) => item.id !== f.id))}
+                      onClick={() => removeBatchFile(f.id)}
                       className="inline-flex h-4 w-4 items-center justify-center rounded hover:bg-[var(--bg-surface)] disabled:opacity-40"
                       style={{ color: 'var(--ink-muted)' }}
                       aria-label={`Remove ${f.name}`}

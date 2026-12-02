@@ -36,7 +36,21 @@ describe('Purna Web Hardening, Security & Resilience', () => {
     expect(vercelMap.get('Permissions-Policy')).toBe('camera=(), microphone=(), geolocation=()');
     expect(vercelMap.get('Strict-Transport-Security')).toBe('max-age=31536000; includeSubDomains');
     expect(vercelMap.get('Cross-Origin-Opener-Policy')).toBe('same-origin');
-    expect(vercelMap.get('Cross-Origin-Embedder-Policy')).toBe('credentialless');
+    expect(vercelMap.get('Cross-Origin-Embedder-Policy')).toBe('require-corp');
+    expect(vercelMap.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+
+    const vercelWasmMap = new Map(
+      (vercelCfg.headers.find((h) => h.source === '/wasm/(.*)')?.headers ?? []).map((h) => [h.key, h.value]),
+    );
+    const vercelWorkersMap = new Map(
+      (vercelCfg.headers.find((h) => h.source === '/workers/(.*)')?.headers ?? []).map((h) => [h.key, h.value]),
+    );
+    const vercelSerwistMap = new Map(
+      (vercelCfg.headers.find((h) => h.source === '/serwist/(.*)')?.headers ?? []).map((h) => [h.key, h.value]),
+    );
+    expect(vercelWasmMap.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+    expect(vercelWorkersMap.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+    expect(vercelSerwistMap.get('Cache-Control')).toContain('must-revalidate');
 
     const vercelCsp = vercelMap.get('Content-Security-Policy') ?? '';
     expect(vercelCsp).toContain("default-src 'self'");
@@ -64,11 +78,27 @@ describe('Purna Web Hardening, Security & Resilience', () => {
     const nextRoot = nextHeadersList?.find((h) => h.source === '/:path*')?.headers ?? [];
     const nextMap = new Map(nextRoot.map((h) => [h.key, h.value]));
 
+    expect(nextMap.get('Cross-Origin-Opener-Policy')).toBe('same-origin');
+    expect(nextMap.get('Cross-Origin-Embedder-Policy')).toBe('require-corp');
+    expect(nextMap.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
     expect(nextMap.get('X-Content-Type-Options')).toBe('nosniff');
     expect(nextMap.get('X-Frame-Options')).toBe('DENY');
     expect(nextMap.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
     expect(nextMap.get('Permissions-Policy')).toBe('camera=(), microphone=(), geolocation=()');
     expect(nextMap.get('Strict-Transport-Security')).toBe('max-age=31536000; includeSubDomains');
+
+    const nextWasmMap = new Map(
+      (nextHeadersList?.find((h) => h.source === '/wasm/:path*')?.headers ?? []).map((h) => [h.key, h.value]),
+    );
+    const nextWorkersMap = new Map(
+      (nextHeadersList?.find((h) => h.source === '/workers/:path*')?.headers ?? []).map((h) => [h.key, h.value]),
+    );
+    const nextSerwistMap = new Map(
+      (nextHeadersList?.find((h) => h.source === '/serwist/:path*')?.headers ?? []).map((h) => [h.key, h.value]),
+    );
+    expect(nextWasmMap.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+    expect(nextWorkersMap.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+    expect(nextSerwistMap.get('Cache-Control')).toContain('must-revalidate');
 
     const nextCsp = nextMap.get('Content-Security-Policy') ?? '';
     const nextScriptSrc = extractScriptDirective(nextCsp, 'script-src');
@@ -430,5 +460,122 @@ describe('Purna Web Hardening, Security & Resilience', () => {
     expect(() =>
       resolveSafeDownloadUrl('http://evil.example/out.pdf', 'https://api.purna.example'),
     ).toThrow(/Blocked unsafe output download URL/i);
+  });
+
+  it('resolves hybrid execution routes and privacy badges cleanly in use-tool-execution helpers', async () => {
+    const { defaultRegistry } = await import('@purna/core');
+    const { resolveExecutionRoute, resolveWorkspacePrivacyStatus } = await import(
+      '@/hooks/use-tool-execution'
+    );
+
+    expect(
+      resolveExecutionRoute({
+        engineTarget: 'cloud-queue',
+        hasCloudBackend: true,
+        recommendedMode: 'local',
+        forceLocalOverride: true,
+        preferCloudForHybrid: false,
+      }),
+    ).toBe('cloud');
+
+    expect(
+      resolveExecutionRoute({
+        engineTarget: 'hybrid',
+        hasCloudBackend: true,
+        recommendedMode: 'override-available',
+        forceLocalOverride: false,
+        preferCloudForHybrid: false,
+      }),
+    ).toBe('cloud');
+
+    expect(
+      resolveExecutionRoute({
+        engineTarget: 'hybrid',
+        hasCloudBackend: true,
+        recommendedMode: 'override-available',
+        forceLocalOverride: true,
+        preferCloudForHybrid: false,
+      }),
+    ).toBe('local');
+
+    expect(
+      resolveExecutionRoute({
+        engineTarget: 'hybrid',
+        hasCloudBackend: true,
+        recommendedMode: 'local',
+        forceLocalOverride: false,
+        preferCloudForHybrid: true,
+      }),
+    ).toBe('cloud');
+
+    const formatterTool = defaultRegistry.getById('data-formatter')!;
+    const overrideBadge = resolveWorkspacePrivacyStatus({
+      tool: formatterTool,
+      executionRoute: 'local',
+      forceLocalOverride: true,
+      canOverrideLocally: true,
+      totalBytes: 1024,
+      isMobile: false,
+    });
+    expect(overrideBadge.mode).toBe('local');
+    expect(overrideBadge.label).toContain('override active');
+
+    const cloudBadge = resolveWorkspacePrivacyStatus({
+      tool: formatterTool,
+      executionRoute: 'cloud',
+      forceLocalOverride: false,
+      canOverrideLocally: false,
+      totalBytes: 1024,
+      isMobile: false,
+    });
+    expect(cloudBadge.mode).toBe('cloud');
+    expect(cloudBadge.label).toContain('Encrypted cloud conversion');
+  });
+
+  it('validates batch guardrails, step reordering, and recipe drafts in use-workflow-batch helpers', async () => {
+    const {
+      buildWorkflowRecipePayload,
+      reorderWorkflowSteps,
+      validateBatchItemGuardrails,
+    } = await import('@/hooks/use-workflow-batch');
+
+    const steps = [
+      { id: 's1', toolId: 'data-formatter', label: 'Formatter', params: {} },
+      { id: 's2', toolId: 'pdf-compress', label: 'Compress PDF', params: {} },
+    ];
+
+    expect(validateBatchItemGuardrails(steps, { name: 'small.pdf', size: 1024 })).toBeNull();
+
+    vi.stubGlobal('window', {
+      location: { hostname: 'purna.example.com' },
+      innerWidth: 375,
+    });
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)',
+      deviceMemory: 2,
+      hardwareConcurrency: 4,
+    });
+
+    const oversizedError = validateBatchItemGuardrails(
+      [{ id: 's3', toolId: 'video-compress', label: 'Video Compress', params: {} }],
+      { name: 'giant.mp4', size: 500 * 1024 * 1024 },
+    );
+    expect(oversizedError).toMatch(/^giant\.mp4:.*safety ceiling/i);
+
+    const movedDown = reorderWorkflowSteps(steps, 0, 1);
+    expect(movedDown.map((s) => s.id)).toEqual(['s2', 's1']);
+    expect(reorderWorkflowSteps(steps, 0, -1)).toBe(steps);
+
+    const draft = buildWorkflowRecipePayload({
+      id: '',
+      name: '   ',
+      description: '  Batch test  ',
+      steps: movedDown,
+      now: '2026-12-02T00:00:00.000Z',
+    });
+    expect(draft.id).toMatch(/^wf-/);
+    expect(draft.name).toBe('Untitled Workflow');
+    expect(draft.description).toBe('Batch test');
+    expect(draft.createdAt).toBe('2026-12-02T00:00:00.000Z');
   });
 });

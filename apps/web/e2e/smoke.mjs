@@ -60,6 +60,7 @@ const server =
       });
 
 const tmpPdf = path.join(os.tmpdir(), `purna-e2e-${Date.now()}.pdf`);
+const tmpCsv = path.join(os.tmpdir(), `purna-e2e-${Date.now()}.csv`);
 
 try {
   await waitForServer(BASE_URL);
@@ -68,10 +69,11 @@ try {
   if (!rootRes.ok) throw new Error(`GET / returned ${rootRes.status}`);
   const coop = rootRes.headers.get('cross-origin-opener-policy');
   const coep = rootRes.headers.get('cross-origin-embedder-policy');
+  const corp = rootRes.headers.get('cross-origin-resource-policy');
   const csp = rootRes.headers.get('content-security-policy') || '';
   const nosniff = rootRes.headers.get('x-content-type-options');
-  if (coop !== 'same-origin' || coep !== 'credentialless') {
-    throw new Error(`Expected COOP/COEP headers, got COOP=${coop}, COEP=${coep}`);
+  if (coop !== 'same-origin' || coep !== 'require-corp' || corp !== 'same-origin') {
+    throw new Error(`Expected COOP/COEP/CORP headers, got COOP=${coop}, COEP=${coep}, CORP=${corp}`);
   }
   if (!csp.includes("object-src 'none'") || !csp.includes("'wasm-unsafe-eval'") || nosniff !== 'nosniff') {
     throw new Error(`Missing hardened CSP or nosniff header: csp="${csp}", nosniff="${nosniff}"`);
@@ -82,6 +84,7 @@ try {
   const pdfPage = pdfDoc.addPage([600, 800]);
   pdfPage.drawText('1. Graph connectivity check for E2E smoke test.', { x: 50, y: 740, size: 12, font });
   fs.writeFileSync(tmpPdf, await pdfDoc.save());
+  fs.writeFileSync(tmpCsv, 'id,city,amount\n1,Pilani,42\n2,Hyderabad,99\n', 'utf8');
 
   const executablePath = findChromeExecutable();
   const browser = await puppeteer.launch({
@@ -107,6 +110,12 @@ try {
     });
 
     await page.goto(`${BASE_URL}/`, { waitUntil: 'networkidle0' });
+    const isolationOk = await page.evaluate(
+      () => window.crossOriginIsolated === true && typeof SharedArrayBuffer !== 'undefined',
+    );
+    if (!isolationOk) {
+      throw new Error('Expected window.crossOriginIsolated === true and SharedArrayBuffer support in browser');
+    }
     const initialCards = await page.$$eval('a[href^="/tools/"]', (els) => els.length);
     if (initialCards < 20) {
       throw new Error(`Expected tool cards on /, found ${initialCards}`);
@@ -161,6 +170,23 @@ try {
     }
     console.log('[E2E] pdf-to-office-pro browser fallback verified');
 
+    await page.goto(`${BASE_URL}/tools/spreadsheet-convert`, { waitUntil: 'networkidle0' });
+    const csvInput = await page.waitForSelector('input[aria-label="Upload input file"]');
+    await csvInput.uploadFile(tmpCsv);
+    await page.select('#param-targetFormat', 'parquet');
+    await page.click('[data-testid="run-tool-button"]');
+    await Promise.race([
+      page.waitForSelector('[data-testid="workspace-output"]'),
+      page.waitForSelector('[role="alert"]').then(async (el) => {
+        throw new Error(`UI alert on spreadsheet-convert: ${await el.evaluate((n) => n.textContent)}`);
+      }),
+    ]);
+    const parquetOut = await page.$eval('[data-testid="workspace-output"]', (el) => el.textContent || '');
+    if (!parquetOut.includes('.parquet') || !parquetOut.includes('PARQUET') || !parquetOut.includes('Pilani')) {
+      throw new Error(`Unexpected spreadsheet-convert Parquet output: ${parquetOut}`);
+    }
+    console.log('[E2E] spreadsheet-convert DuckDB-WASM CSV->Parquet verified');
+
     await page.goto(`${BASE_URL}/workflows`, { waitUntil: 'networkidle0' });
     await page.select('select[aria-label="Select tool step to add"]', 'data-formatter');
     await page.click('[data-testid="add-workflow-step-btn"]');
@@ -189,5 +215,8 @@ try {
   }
   try {
     fs.unlinkSync(tmpPdf);
+  } catch {}
+  try {
+    fs.unlinkSync(tmpCsv);
   } catch {}
 }

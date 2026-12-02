@@ -19,22 +19,59 @@ import {
 } from '../../tools/binary-helpers';
 import { getInputBytes, replaceExtension, toArrayBuffer, type LocalToolHandler } from '../../tools/runner';
 import type { DiffHunkData, DiffLineEntry } from '../../worker/protocol';
-import { parsePageRanges } from './index';
+import { parsePageRanges, WorkerOffscreenCanvasFactory } from './index';
 
 const UTF8_ENCODER = new TextEncoder();
+const MAX_IMAGE_XOBJECT_PIXELS = 64_000_000;
 
-async function openPdfJs(pdfBytes: Uint8Array) {
+function numParam(val: unknown, fallback: number): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && val.trim() !== '') {
+    const parsed = Number(val);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+async function loadPdfDocument(bytes: Uint8Array, label = 'PDF'): Promise<PDFDocument> {
+  try {
+    return await PDFDocument.load(bytes);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/encrypt|password/i.test(msg)) {
+      throw new Error(
+        `${label} is encrypted or password-protected. Unlock it with PDF Security Pro before processing.`,
+      );
+    }
+    throw err;
+  }
+}
+
+async function openPdfJs(pdfBytes: Uint8Array, password?: string) {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   if (typeof window === 'undefined' && typeof self !== 'undefined') {
     pdfjs.GlobalWorkerOptions.workerSrc = '/wasm/pdf/pdf.worker.min.mjs';
   }
   const loadingTask = pdfjs.getDocument({
     data: new Uint8Array(pdfBytes),
+    password,
     disableFontFace: true,
     isOffscreenCanvasSupported: typeof OffscreenCanvas !== 'undefined',
+    CanvasFactory: WorkerOffscreenCanvasFactory,
   });
-  const doc = await loadingTask.promise;
-  return { loadingTask, doc, OPS: pdfjs.OPS };
+  try {
+    const doc = await loadingTask.promise;
+    return { loadingTask, doc, OPS: pdfjs.OPS };
+  } catch (err) {
+    await loadingTask.destroy().catch(() => {});
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/password/i.test(msg)) {
+      throw new Error(
+        'This PDF is encrypted or password-protected. Unlock it with PDF Security Pro before processing.',
+      );
+    }
+    throw err;
+  }
 }
 
 interface PdfSpan {
@@ -66,97 +103,103 @@ async function extractPageTexts(pdfBytes: Uint8Array): Promise<string[]> {
     const pages: string[] = [];
     for (let p = 1; p <= doc.numPages; p += 1) {
       const page = await doc.getPage(p);
-      const content = await page.getTextContent();
-      const spans: PdfSpan[] = [];
-      for (const rawItem of content.items) {
-        if (!('str' in rawItem)) continue;
-        const cleaned = cleanPdfStr(rawItem.str);
-        if (!cleaned && !rawItem.hasEOL) continue;
-        const tr = Array.isArray(rawItem.transform) ? rawItem.transform : [1, 0, 0, 12, 0, 0];
-        const h = Math.max(6, Math.hypot(Number(tr[2]) || 0, Number(tr[3]) || 12));
-        spans.push({
-          str: cleaned,
-          x: Number(tr[4]) || 0,
-          y: Number(tr[5]) || 0,
-          width: Math.max(0, Number(rawItem.width) || 0),
-          height: h,
-          hasEOL: Boolean(rawItem.hasEOL),
-        });
-      }
-
-      if (spans.length === 0) {
-        pages.push('');
-        continue;
-      }
-
-      // Group spans onto horizontal text lines by Y coordinate
-      const lines: Array<{ y: number; xMin: number; height: number; spans: PdfSpan[]; text: string }> = [];
-      const sorted = [...spans].sort((a, b) => b.y - a.y || a.x - b.x);
-      for (const sp of sorted) {
-        const current = lines[lines.length - 1];
-        if (current && Math.abs(sp.y - current.y) <= Math.max(2.5, current.height * 0.48)) {
-          current.spans.push(sp);
-        } else {
-          lines.push({ y: sp.y, xMin: sp.x, height: sp.height, spans: [sp], text: '' });
+      try {
+        const content = await page.getTextContent();
+        const spans: PdfSpan[] = [];
+        for (const rawItem of content.items) {
+          if (!('str' in rawItem)) continue;
+          const cleaned = cleanPdfStr(rawItem.str);
+          if (!cleaned && !rawItem.hasEOL) continue;
+          const tr = Array.isArray(rawItem.transform) ? rawItem.transform : [1, 0, 0, 12, 0, 0];
+          const tr2 = numParam(tr[2], 0);
+          const tr3 = numParam(tr[3], 12);
+          const h = Math.max(6, Math.hypot(tr2, tr3));
+          spans.push({
+            str: cleaned,
+            x: numParam(tr[4], 0),
+            y: numParam(tr[5], 0),
+            width: Math.max(0, numParam(rawItem.width, 0)),
+            height: h,
+            hasEOL: Boolean(rawItem.hasEOL),
+          });
         }
-      }
 
-      for (const line of lines) {
-        line.spans.sort((a, b) => a.x - b.x);
-        line.xMin = line.spans[0]?.x ?? 0;
-        let out = '';
-        let prevEndX: number | null = null;
-        for (const sp of line.spans) {
-          const piece = sp.str;
-          if (!piece) continue;
-          if (prevEndX !== null) {
-            const gap = sp.x - prevEndX;
-            if (shouldInsertSpaceBetween(out, piece, gap, line.height)) {
-              out += ' ';
-            }
+        if (spans.length === 0) {
+          pages.push('');
+          continue;
+        }
+
+        // Group spans onto horizontal text lines by Y coordinate
+        const lines: Array<{ y: number; xMin: number; height: number; spans: PdfSpan[]; text: string }> = [];
+        const sorted = [...spans].sort((a, b) => b.y - a.y || a.x - b.x);
+        for (const sp of sorted) {
+          const current = lines[lines.length - 1];
+          if (current && Math.abs(sp.y - current.y) <= Math.max(2.5, current.height * 0.48)) {
+            current.spans.push(sp);
+          } else {
+            lines.push({ y: sp.y, xMin: sp.x, height: sp.height, spans: [sp], text: '' });
           }
-          out += piece;
-          prevEndX = sp.x + sp.width;
         }
-        line.text = out.replace(/[ \t]+/g, ' ').trim();
-      }
 
-      const nonEmptyLines = lines.filter((l) => l.text.length > 0);
-      if (nonEmptyLines.length === 0) {
-        pages.push('');
-        continue;
-      }
-
-      // Compute baseline median line spacing to detect genuine paragraph breaks
-      const deltas: number[] = [];
-      for (let i = 1; i < nonEmptyLines.length; i += 1) {
-        const dy = nonEmptyLines[i - 1]!.y - nonEmptyLines[i]!.y;
-        if (dy > 2) deltas.push(dy);
-      }
-      deltas.sort((a, b) => a - b);
-      const medianLeading = deltas.length > 0 ? deltas[Math.floor(deltas.length * 0.4)]! : 14;
-      const minX = Math.min(...nonEmptyLines.map((l) => l.xMin));
-
-      const paragraphs: string[] = [];
-      let buf = nonEmptyLines[0]!.text;
-      for (let i = 1; i < nonEmptyLines.length; i += 1) {
-        const prev = nonEmptyLines[i - 1]!;
-        const curr = nonEmptyLines[i]!;
-        const dy = prev.y - curr.y;
-        const startsItem = /^(?:\d{1,3}\.|[a-zA-Z]\)|[-•*]\s)/.test(curr.text);
-        const significantGap = dy > medianLeading * 1.35;
-        const centeredOrIndentedBreak =
-          (curr.xMin - minX > 36 || prev.xMin - minX > 36) && /[.?!:]$/.test(prev.text);
-
-        if (startsItem || significantGap || centeredOrIndentedBreak) {
-          paragraphs.push(buf.trim());
-          buf = curr.text;
-        } else {
-          buf += ` ${curr.text}`;
+        for (const line of lines) {
+          line.spans.sort((a, b) => a.x - b.x);
+          line.xMin = line.spans[0]?.x ?? 0;
+          let out = '';
+          let prevEndX: number | null = null;
+          for (const sp of line.spans) {
+            const piece = sp.str;
+            if (!piece) continue;
+            if (prevEndX !== null) {
+              const gap = sp.x - prevEndX;
+              if (shouldInsertSpaceBetween(out, piece, gap, line.height)) {
+                out += ' ';
+              }
+            }
+            out += piece;
+            prevEndX = sp.x + sp.width;
+          }
+          line.text = out.replace(/[ \t]+/g, ' ').trim();
         }
+
+        const nonEmptyLines = lines.filter((l) => l.text.length > 0);
+        if (nonEmptyLines.length === 0) {
+          pages.push('');
+          continue;
+        }
+
+        // Compute baseline median line spacing to detect genuine paragraph breaks
+        const deltas: number[] = [];
+        for (let i = 1; i < nonEmptyLines.length; i += 1) {
+          const dy = nonEmptyLines[i - 1]!.y - nonEmptyLines[i]!.y;
+          if (dy > 2) deltas.push(dy);
+        }
+        deltas.sort((a, b) => a - b);
+        const medianLeading = deltas.length > 0 ? deltas[Math.floor(deltas.length * 0.4)]! : 14;
+        const minX = Math.min(...nonEmptyLines.map((l) => l.xMin));
+
+        const paragraphs: string[] = [];
+        let buf = nonEmptyLines[0]!.text;
+        for (let i = 1; i < nonEmptyLines.length; i += 1) {
+          const prev = nonEmptyLines[i - 1]!;
+          const curr = nonEmptyLines[i]!;
+          const dy = prev.y - curr.y;
+          const startsItem = /^(?:\d{1,3}\.|[a-zA-Z]\)|[-•*]\s)/.test(curr.text);
+          const significantGap = dy > medianLeading * 1.35;
+          const centeredOrIndentedBreak =
+            (curr.xMin - minX > 36 || prev.xMin - minX > 36) && /[.?!:]$/.test(prev.text);
+
+          if (startsItem || significantGap || centeredOrIndentedBreak) {
+            paragraphs.push(buf.trim());
+            buf = curr.text;
+          } else {
+            buf += ` ${curr.text}`;
+          }
+        }
+        if (buf.trim()) paragraphs.push(buf.trim());
+        pages.push(paragraphs.join('\n\n'));
+      } finally {
+        page.cleanup?.();
       }
-      if (buf.trim()) paragraphs.push(buf.trim());
-      pages.push(paragraphs.join('\n\n'));
     }
     return pages;
   } finally {
@@ -228,13 +271,19 @@ function decodePdfImageXObject(stream: PDFRawStream): { ext: string; mime: strin
   const hObj = stream.dict.get(PDFName.of('Height'));
   const width = wObj instanceof PDFNumber ? wObj.asNumber() : 0;
   const height = hObj instanceof PDFNumber ? hObj.asNumber() : 0;
-  if (width <= 0 || height <= 0) return null;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+
+  const pixelCount = width * height;
+  if (!Number.isSafeInteger(pixelCount) || pixelCount > MAX_IMAGE_XOBJECT_PIXELS) {
+    throw new Error(
+      `Embedded PDF image (${width}x${height}) exceeds ${MAX_IMAGE_XOBJECT_PIXELS} pixel browser safety ceiling.`,
+    );
+  }
 
   const isFlate = filter === PDFName.of('FlateDecode');
   if (filter && !isFlate) return null;
 
   const raw = isFlate ? unzlibSync(stream.contents) : stream.contents;
-  const pixelCount = width * height;
   const colorSpace = stream.dict.get(PDFName.of('ColorSpace'));
 
   const rgba = new Uint8Array(pixelCount * 4);
@@ -268,7 +317,7 @@ export const runPdfExtractImages: LocalToolHandler = async (jobId, inputs, _rawP
   if (!input) throw new Error('Extract PDF Images requires one PDF file.');
   onProgress?.({ jobId, stage: 'reading', percent: 25, message: 'Scanning PDF image XObjects' });
 
-  const doc = await PDFDocument.load(getInputBytes(input), { ignoreEncryption: true });
+  const doc = await loadPdfDocument(getInputBytes(input), input.name);
   const extracted: Array<{ name: string; mime: string; bytes: Uint8Array }> = [];
   let idx = 0;
 
@@ -327,7 +376,7 @@ export const runPdfMetadataEditor: LocalToolHandler = async (jobId, inputs, rawP
   const bytes = getInputBytes(input);
   const mode = rawParams.mode === 'update' || rawParams.mode === 'strip' ? rawParams.mode : 'inspect';
 
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const doc = await loadPdfDocument(bytes, input.name);
 
   if (mode === 'inspect') {
     onProgress?.({ jobId, stage: 'processing', percent: 60, message: 'Reading PDF properties and outline' });
@@ -420,12 +469,12 @@ export const runPdfCropResize: LocalToolHandler = async (jobId, inputs, rawParam
   const input = inputs[0];
   if (!input) throw new Error('Crop & Resize PDF requires one PDF file.');
   const bytes = getInputBytes(input);
-  const srcDoc = await PDFDocument.load(bytes);
+  const srcDoc = await loadPdfDocument(bytes, input.name);
 
-  const cropTop = Math.max(0, Number(rawParams.cropTopPt ?? 0) || 0);
-  const cropRight = Math.max(0, Number(rawParams.cropRightPt ?? 0) || 0);
-  const cropBottom = Math.max(0, Number(rawParams.cropBottomPt ?? 0) || 0);
-  const cropLeft = Math.max(0, Number(rawParams.cropLeftPt ?? 0) || 0);
+  const cropTop = Math.max(0, numParam(rawParams.cropTopPt, 0));
+  const cropRight = Math.max(0, numParam(rawParams.cropRightPt, 0));
+  const cropBottom = Math.max(0, numParam(rawParams.cropBottomPt, 0));
+  const cropLeft = Math.max(0, numParam(rawParams.cropLeftPt, 0));
   const targetSize = typeof rawParams.targetSize === 'string' ? rawParams.targetSize : 'keep';
 
   const pages = srcDoc.getPages();
@@ -481,7 +530,7 @@ export const runPdfNupBooklet: LocalToolHandler = async (jobId, inputs, rawParam
   const input = inputs[0];
   if (!input) throw new Error('N-Up & Booklet PDF requires one PDF file.');
   const bytes = getInputBytes(input);
-  const srcDoc = await PDFDocument.load(bytes);
+  const srcDoc = await loadPdfDocument(bytes, input.name);
   const layout = typeof rawParams.layout === 'string' ? rawParams.layout : '2up';
   const orientation = rawParams.orientation === 'portrait' ? 'portrait' : 'landscape';
 
@@ -562,16 +611,16 @@ export const runPdfOverlayStamp: LocalToolHandler = async (jobId, inputs, rawPar
   const [baseInput, stampInput] = [inputs[0]!, inputs[1]!];
   const baseBytes = getInputBytes(baseInput);
   const stampBytes = getInputBytes(stampInput);
-  const doc = await PDFDocument.load(baseBytes);
-  const opacity = Math.max(0.1, Math.min(1, (Number(rawParams.opacity ?? 90) || 90) / 100));
-  const scale = Math.max(0.1, Math.min(2, Number(rawParams.scale ?? 0.35) || 0.35));
+  const doc = await loadPdfDocument(baseBytes, baseInput.name);
+  const opacity = Math.max(0.1, Math.min(1, numParam(rawParams.opacity, 90) / 100));
+  const scale = Math.max(0.1, Math.min(2, numParam(rawParams.scale, 0.35)));
   const position = typeof rawParams.position === 'string' ? rawParams.position : 'bottom-right';
   const targetPages = parsePageRanges(typeof rawParams.pageRanges === 'string' ? rawParams.pageRanges : '', doc.getPageCount());
 
   onProgress?.({ jobId, stage: 'processing', percent: 60, message: 'Stamping overlay onto target pages' });
 
   if (stampInput.mime === 'application/pdf') {
-    const overlaySrc = await PDFDocument.load(stampBytes);
+    const overlaySrc = await loadPdfDocument(stampBytes, stampInput.name);
     const [overlayPage] = await doc.embedPages([overlaySrc.getPage(0)]);
     if (!overlayPage) throw new Error('Overlay PDF has no pages.');
     for (const pIdx of targetPages) {
@@ -628,14 +677,14 @@ export const runPdfHeaderFooterBates: LocalToolHandler = async (jobId, inputs, r
   const input = inputs[0];
   if (!input) throw new Error('Header, Footer & Bates PDF requires one PDF file.');
   const bytes = getInputBytes(input);
-  const doc = await PDFDocument.load(bytes);
+  const doc = await loadPdfDocument(bytes, input.name);
   const font = await doc.embedFont(StandardFonts.Helvetica);
 
   const headerText = typeof rawParams.headerText === 'string' ? rawParams.headerText : '';
   const footerText = typeof rawParams.footerText === 'string' ? rawParams.footerText : '';
   const batesPrefix = typeof rawParams.batesPrefix === 'string' ? rawParams.batesPrefix.trim() : '';
-  const batesStart = Math.max(1, Number(rawParams.batesStart ?? 1) || 1);
-  const fontSize = Math.max(7, Math.min(20, Number(rawParams.fontSize ?? 10) || 10));
+  const batesStart = Math.max(1, Math.round(numParam(rawParams.batesStart, 1)));
+  const fontSize = Math.max(7, Math.min(20, numParam(rawParams.fontSize, 10)));
 
   onProgress?.({ jobId, stage: 'processing', percent: 60, message: 'Applying headers, footers, and Bates IDs' });
   const pages = doc.getPages();
@@ -679,7 +728,7 @@ export const runPdfFormsFlatten: LocalToolHandler = async (jobId, inputs, rawPar
   const input = inputs[0];
   if (!input) throw new Error('PDF Form Inspector & Flattener requires one PDF file.');
   const bytes = getInputBytes(input);
-  const doc = await PDFDocument.load(bytes);
+  const doc = await loadPdfDocument(bytes, input.name);
   const form = doc.getForm();
   const fields = form.getFields();
   const action = rawParams.action === 'fill-flatten' || rawParams.action === 'flatten-only' ? rawParams.action : 'inspect';
@@ -730,7 +779,18 @@ export const runPdfFormsFlatten: LocalToolHandler = async (jobId, inputs, rawPar
   onProgress?.({ jobId, stage: 'processing', percent: 60, message: 'Updating and flattening AcroForm fields' });
   const rawFill = typeof rawParams.fieldValuesJson === 'string' ? rawParams.fieldValuesJson.trim() : '';
   if (action === 'fill-flatten' && rawFill) {
-    const values = JSON.parse(rawFill) as Record<string, unknown>;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawFill);
+    } catch (err) {
+      throw new Error(
+        `Invalid fieldValuesJson payload: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('fieldValuesJson must be a JSON object mapping field names to values.');
+    }
+    const values = parsed as Record<string, unknown>;
     for (const [k, v] of Object.entries(values)) {
       try {
         const f = form.getField(k);
@@ -766,23 +826,29 @@ export const runPdfFormsFlatten: LocalToolHandler = async (jobId, inputs, rawPar
 export const runPdfRedactSanitize: LocalToolHandler = async (jobId, inputs, rawParams, onProgress) => {
   const input = inputs[0];
   if (!input) throw new Error('Redact & Sanitize PDF requires one PDF file.');
+  const applyRedaction = rawParams.applyBox !== false;
+  if (applyRedaction && typeof OffscreenCanvas === 'undefined') {
+    throw new Error(
+      'Irreversible rasterized PDF redaction requires a browser OffscreenCanvas context (canvas is unavailable in headless Node). Run in the browser worker or use server Ghostscript/PyMuPDF instead.',
+    );
+  }
+
   const bytes = getInputBytes(input);
-  const srcDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const srcDoc = await loadPdfDocument(bytes, input.name);
   const totalPages = srcDoc.getPageCount();
   const targetIndices = new Set(
     parsePageRanges(typeof rawParams.pageRanges === 'string' ? rawParams.pageRanges : '1', totalPages),
   );
 
-  const xPct = Math.max(0, Math.min(100, Number(rawParams.xPct ?? 10) || 10));
-  const yPct = Math.max(0, Math.min(100, Number(rawParams.yPct ?? 10) || 10));
-  const wPct = Math.max(1, Math.min(100, Number(rawParams.wPct ?? 40) || 40));
-  const hPct = Math.max(1, Math.min(100, Number(rawParams.hPct ?? 10) || 10));
-  const applyRedaction = rawParams.applyBox !== false;
+  const xPct = Math.max(0, Math.min(100, numParam(rawParams.xPct, 10)));
+  const yPct = Math.max(0, Math.min(100, numParam(rawParams.yPct, 10)));
+  const wPct = Math.max(1, Math.min(100, numParam(rawParams.wPct, 40)));
+  const hPct = Math.max(1, Math.min(100, numParam(rawParams.hPct, 10)));
 
   const outDoc = await PDFDocument.create();
   let rasterizedCount = 0;
 
-  if (applyRedaction && typeof OffscreenCanvas !== 'undefined') {
+  if (applyRedaction) {
     onProgress?.({ jobId, stage: 'processing', percent: 45, message: 'Rasterizing redacted pages permanently' });
     const { loadingTask, doc: jsDoc } = await openPdfJs(bytes);
     try {
@@ -793,45 +859,37 @@ export const runPdfRedactSanitize: LocalToolHandler = async (jobId, inputs, rawP
           continue;
         }
         const jsPage = await jsDoc.getPage(idx + 1);
-        const vp = jsPage.getViewport({ scale: 2.0 });
-        const canvas = new OffscreenCanvas(Math.ceil(vp.width), Math.ceil(vp.height));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) throw new Error('Could not acquire canvas context for PDF redaction.');
-        await jsPage.render({ canvas: canvas as unknown as HTMLCanvasElement, viewport: vp }).promise;
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(
-          (xPct / 100) * canvas.width,
-          (yPct / 100) * canvas.height,
-          (wPct / 100) * canvas.width,
-          (hPct / 100) * canvas.height,
-        );
-        const blob = await canvas.convertToBlob({ type: 'image/png' });
-        const png = await outDoc.embedPng(new Uint8Array(await blob.arrayBuffer()));
-        const srcSize = srcDoc.getPage(idx).getSize();
-        const page = outDoc.addPage([srcSize.width, srcSize.height]);
-        page.drawImage(png, { x: 0, y: 0, width: srcSize.width, height: srcSize.height });
-        rasterizedCount += 1;
+        try {
+          const vp = jsPage.getViewport({ scale: 2.0 });
+          const canvas = new OffscreenCanvas(Math.ceil(vp.width), Math.ceil(vp.height));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error('Could not acquire canvas context for PDF redaction.');
+          await jsPage.render({ canvas: canvas as unknown as HTMLCanvasElement, viewport: vp }).promise;
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(
+            (xPct / 100) * canvas.width,
+            (yPct / 100) * canvas.height,
+            (wPct / 100) * canvas.width,
+            (hPct / 100) * canvas.height,
+          );
+          const blob = await canvas.convertToBlob({ type: 'image/png' });
+          const png = await outDoc.embedPng(new Uint8Array(await blob.arrayBuffer()));
+          const srcSize = srcDoc.getPage(idx).getSize();
+          const page = outDoc.addPage([srcSize.width, srcSize.height]);
+          page.drawImage(png, { x: 0, y: 0, width: srcSize.width, height: srcSize.height });
+          rasterizedCount += 1;
+        } finally {
+          jsPage.cleanup?.();
+        }
       }
     } finally {
       await loadingTask.destroy();
     }
   } else {
     const copied = await outDoc.copyPages(srcDoc, srcDoc.getPageIndices());
-    copied.forEach((p, idx) => {
+    for (const p of copied) {
       outDoc.addPage(p);
-      if (applyRedaction && targetIndices.has(idx)) {
-        const { width, height } = p.getSize();
-        const rw = (wPct / 100) * width;
-        const rh = (hPct / 100) * height;
-        p.drawRectangle({
-          x: (xPct / 100) * width,
-          y: height - (yPct / 100) * height - rh,
-          width: rw,
-          height: rh,
-          color: rgb(0, 0, 0),
-        });
-      }
-    });
+    }
   }
 
   // Strip document metadata cleanly
@@ -864,10 +922,10 @@ export const runPdfRemoveBlank: LocalToolHandler = async (jobId, inputs, rawPara
   const input = inputs[0];
   if (!input) throw new Error('Remove Blank PDF Pages requires one PDF file.');
   const bytes = getInputBytes(input);
-  const srcDoc = await PDFDocument.load(bytes);
+  const srcDoc = await loadPdfDocument(bytes, input.name);
   const { loadingTask, doc: jsDoc, OPS } = await openPdfJs(bytes);
   const nonBlankIndices: number[] = [];
-  const whitenessThreshold = Math.max(0.85, Math.min(0.999, Number(rawParams.whiteThreshold ?? 0.995) || 0.995));
+  const whitenessThreshold = Math.max(0.85, Math.min(0.999, numParam(rawParams.whiteThreshold, 0.995)));
 
   try {
     for (let p = 1; p <= jsDoc.numPages; p += 1) {
@@ -878,30 +936,34 @@ export const runPdfRemoveBlank: LocalToolHandler = async (jobId, inputs, rawPara
         message: `Scanning page ${p} of ${jsDoc.numPages}`,
       });
       const page = await jsDoc.getPage(p);
-      if (typeof OffscreenCanvas !== 'undefined') {
-        const vp = page.getViewport({ scale: 0.25 });
-        const canvas = new OffscreenCanvas(Math.max(8, Math.ceil(vp.width)), Math.max(8, Math.ceil(vp.height)));
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          await page.render({ canvas: canvas as unknown as HTMLCanvasElement, viewport: vp }).promise;
-          const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-          let whitePx = 0;
-          const totalPx = canvas.width * canvas.height;
-          for (let i = 0; i < pixels.length; i += 4) {
-            if (pixels[i]! >= 245 && pixels[i + 1]! >= 245 && pixels[i + 2]! >= 245) whitePx += 1;
+      try {
+        if (typeof OffscreenCanvas !== 'undefined') {
+          const vp = page.getViewport({ scale: 0.25 });
+          const canvas = new OffscreenCanvas(Math.max(8, Math.ceil(vp.width)), Math.max(8, Math.ceil(vp.height)));
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            await page.render({ canvas: canvas as unknown as HTMLCanvasElement, viewport: vp }).promise;
+            const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+            let whitePx = 0;
+            const totalPx = canvas.width * canvas.height;
+            for (let i = 0; i < pixels.length; i += 4) {
+              if (pixels[i]! >= 245 && pixels[i + 1]! >= 245 && pixels[i + 2]! >= 245) whitePx += 1;
+            }
+            if (whitePx / totalPx < whitenessThreshold) nonBlankIndices.push(p - 1);
+            continue;
           }
-          if (whitePx / totalPx < whitenessThreshold) nonBlankIndices.push(p - 1);
-          continue;
         }
+        const text = await page.getTextContent();
+        const ops = await page.getOperatorList();
+        const hasContent =
+          text.items.some((item) => 'str' in item && item.str.trim().length > 0) ||
+          ops.fnArray.some((fn) => fn === OPS.paintImageXObject || fn === OPS.fill || fn === OPS.stroke);
+        if (hasContent) nonBlankIndices.push(p - 1);
+      } finally {
+        page.cleanup?.();
       }
-      const text = await page.getTextContent();
-      const ops = await page.getOperatorList();
-      const hasContent =
-        text.items.some((item) => 'str' in item && item.str.trim().length > 0) ||
-        ops.fnArray.some((fn) => fn === OPS.paintImageXObject || fn === OPS.fill || fn === OPS.stroke);
-      if (hasContent) nonBlankIndices.push(p - 1);
     }
   } finally {
     await loadingTask.destroy();

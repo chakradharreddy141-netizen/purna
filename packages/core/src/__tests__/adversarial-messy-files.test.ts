@@ -159,8 +159,8 @@ describe('Adversarial & messy real-world inputs', () => {
       const exitCode = await runCli(['run', recipeFile, inputFile, '--out', outDir]);
       expect(exitCode).toBe(0);
       const outFiles = fs.readdirSync(outDir);
-      expect(outFiles.length).toBe(1);
-      const report = fs.readFileSync(path.join(outDir, outFiles[0]!), 'utf8');
+      expect(outFiles).toContain('checksums.json');
+      const report = fs.readFileSync(path.join(outDir, 'checksums.json'), 'utf8');
       expect(report).toContain('SHA-256');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

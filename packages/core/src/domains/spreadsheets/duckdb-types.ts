@@ -14,7 +14,36 @@ export interface DuckDbInputFile {
   bytes: Uint8Array;
 }
 
+export interface DuckDbQueryOptions {
+  allowSummarize?: boolean;
+}
+
+export const DUCKDB_PREVIEW_ROW_LIMIT = 150;
+
 const ARROW_BIGNUM_SYM = Symbol.for('isArrowBigNum');
+const FORMULA_TRIGGER_RE = /^[=+\-@\t\r]/;
+const FORBIDDEN_SQL_KEYWORD_RE =
+  /\b(ATTACH|DETACH|COPY|CREATE|DROP|INSERT|UPDATE|DELETE|MERGE|UPSERT|ALTER|PRAGMA|EXPORT|IMPORT|CALL|LOAD|INSTALL|FORCE|SET|RESET|USE|BEGIN|COMMIT|ROLLBACK|TRANSACTION|VACUUM|CHECKPOINT)\b/i;
+
+export function sanitizeFormulaCell(val: string): string;
+export function sanitizeFormulaCell(val: CellPrimitive): CellPrimitive;
+export function sanitizeFormulaCell(val: CellPrimitive): CellPrimitive {
+  if (typeof val === 'string' && FORMULA_TRIGGER_RE.test(val)) {
+    return `'${val}`;
+  }
+  return val;
+}
+
+export function sanitizeRowsForSpreadsheetExport(rows: TabularRow[]): TabularRow[] {
+  return rows.map((row) => {
+    const out: TabularRow = {};
+    for (const [key, val] of Object.entries(row)) {
+      const safeKey = FORMULA_TRIGGER_RE.test(key) ? `'${key}` : key;
+      out[safeKey] = sanitizeFormulaCell(val);
+    }
+    return out;
+  });
+}
 
 export function normalizeCellValue(value: unknown): CellPrimitive {
   if (value === null || value === undefined) return null;
@@ -41,6 +70,117 @@ export function normalizeCellValue(value: unknown): CellPrimitive {
 
 export function stripTrailingSemicolon(sql: string): string {
   return sql.trim().replace(/;+\s*$/, '');
+}
+
+/**
+ * Strip SQL comments/strings to validate that a user query is a single
+ * read-only SELECT or WITH CTE statement without DDL/DML/side-effect commands.
+ */
+export function validateReadOnlySql(rawSql: string, options?: DuckDbQueryOptions): string {
+  const cleanedParts: string[] = [];
+  const scanParts: string[] = [];
+  let i = 0;
+
+  while (i < rawSql.length) {
+    const ch = rawSql[i]!;
+    const next = rawSql[i + 1];
+
+    if (ch === '-' && next === '-') {
+      i += 2;
+      while (i < rawSql.length && rawSql[i] !== '\n') i += 1;
+      cleanedParts.push(' ');
+      scanParts.push(' ');
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      i += 2;
+      let closed = false;
+      while (i < rawSql.length) {
+        if (rawSql[i] === '*' && rawSql[i + 1] === '/') {
+          i += 2;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) {
+        throw new Error('Unterminated block comment in SQL query.');
+      }
+      cleanedParts.push(' ');
+      scanParts.push(' ');
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      const start = i;
+      i += 1;
+      let closed = false;
+      while (i < rawSql.length) {
+        if (rawSql[i] === quote) {
+          if (rawSql[i + 1] === quote) {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) {
+        throw new Error(`Unterminated ${quote === "'" ? 'string literal' : 'quoted identifier'} in SQL query.`);
+      }
+      cleanedParts.push(rawSql.slice(start, i));
+      scanParts.push(`${quote} ${quote}`);
+      continue;
+    }
+
+    cleanedParts.push(ch);
+    scanParts.push(ch);
+    i += 1;
+  }
+
+  const cleaned = cleanedParts.join('').trim().replace(/;\s*$/, '').trim();
+  const scanStripped = scanParts.join('').trim().replace(/;\s*$/, '').trim();
+
+  if (!cleaned || !scanStripped) {
+    throw new Error('SQL query cannot be empty.');
+  }
+  if (scanStripped.includes(';')) {
+    throw new Error('Multiple SQL statements are not allowed.');
+  }
+
+  const forbidden = FORBIDDEN_SQL_KEYWORD_RE.exec(scanStripped);
+  if (forbidden) {
+    throw new Error(
+      `Disallowed SQL keyword "${forbidden[1]!.toUpperCase()}": only read-only SELECT or WITH queries are permitted.`,
+    );
+  }
+
+  const allowedLead = options?.allowSummarize ? /^(?:SELECT|WITH|SUMMARIZE)\b/i : /^(?:SELECT|WITH)\b/i;
+  if (!allowedLead.test(scanStripped)) {
+    throw new Error('Only read-only SELECT or WITH CTE queries are permitted.');
+  }
+
+  return cleaned;
+}
+
+export function mapArrowTableRows(table: {
+  schema: { fields: Array<{ name: string }> };
+  toArray(): Array<{ toJSON(): Record<string, unknown> }>;
+}): { columns: string[]; rows: TabularRow[] } {
+  const columns = table.schema.fields.map((f) => f.name);
+  const rows: TabularRow[] = table.toArray().map((rowObj) => {
+    const json = rowObj.toJSON();
+    const out: TabularRow = {};
+    for (const col of columns) {
+      out[col] = normalizeCellValue(json[col]);
+    }
+    return out;
+  });
+  return { columns, rows };
 }
 
 export function buildSourceRelationSql(file: DuckDbInputFile): string {

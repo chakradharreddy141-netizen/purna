@@ -3,11 +3,13 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
   buildSourceRelationSql,
+  DUCKDB_PREVIEW_ROW_LIMIT,
+  mapArrowTableRows,
   normalizeCellValue,
-  stripTrailingSemicolon,
+  validateReadOnlySql,
   type DuckDbInputFile,
+  type DuckDbQueryOptions,
   type DuckDbQueryResult,
-  type TabularRow,
 } from './duckdb-types';
 
 const require = createRequire(import.meta.url);
@@ -38,7 +40,10 @@ async function getNodeDuckDb() {
       await db.instantiate(() => {});
       db.open({});
       return db;
-    })();
+    })().catch((err) => {
+      dbPromise = null;
+      throw err;
+    });
   }
   return dbPromise;
 }
@@ -47,7 +52,9 @@ export async function executeDuckDbQuery(
   inputFile: DuckDbInputFile,
   sql: string,
   exportFormat?: 'parquet' | 'csv',
+  options?: DuckDbQueryOptions,
 ): Promise<DuckDbQueryResult> {
+  const cleanSql = validateReadOnlySql(sql, options);
   const db = await getNodeDuckDb();
   const conn = db.connect();
   const tag = `${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -60,20 +67,6 @@ export async function executeDuckDbQuery(
     const sourceExpr = buildSourceRelationSql({ ...inputFile, filename: uniqueInputName });
     conn.query(`CREATE OR REPLACE TEMP VIEW input AS SELECT * FROM ${sourceExpr}`);
 
-    const cleanSql = stripTrailingSemicolon(sql) || 'SELECT * FROM input';
-    const table = conn.query(cleanSql);
-    const columns = table.schema.fields.map((f: { name: string }) => f.name);
-    const rawRows = table.toArray();
-    const rows: TabularRow[] = rawRows.map((rowObj: { toJSON(): Record<string, unknown> }) => {
-      const json = rowObj.toJSON();
-      const out: TabularRow = {};
-      for (const col of columns) {
-        out[col] = normalizeCellValue(json[col]);
-      }
-      return out;
-    });
-
-    let exportBytes: Uint8Array | undefined;
     if (exportFormat === 'parquet' || exportFormat === 'csv') {
       uniqueOutName = `purna_out_${tag}.${exportFormat}`;
       const copySql =
@@ -81,14 +74,31 @@ export async function executeDuckDbQuery(
           ? `COPY (${cleanSql}) TO '${uniqueOutName}' (FORMAT PARQUET)`
           : `COPY (${cleanSql}) TO '${uniqueOutName}' (HEADER, DELIMITER ',')`;
       conn.query(copySql);
-      exportBytes = new Uint8Array(db.copyFileToBuffer(uniqueOutName));
+      const exportBytes = new Uint8Array(db.copyFileToBuffer(uniqueOutName));
+
+      const previewTable = conn.query(
+        `SELECT * FROM (${cleanSql}) AS _purna_preview LIMIT ${DUCKDB_PREVIEW_ROW_LIMIT}`,
+      );
+      const { columns, rows } = mapArrowTableRows(previewTable);
+      const countTable = conn.query(`SELECT COUNT(*) AS cnt FROM (${cleanSql}) AS _purna_count`);
+      const countRow = countTable.toArray()[0] as { toJSON(): Record<string, unknown> } | undefined;
+      const totalRowCount = Number(normalizeCellValue(countRow?.toJSON().cnt) ?? rows.length) || rows.length;
+
+      return {
+        columns,
+        rows,
+        totalRowCount,
+        exportBytes,
+      };
     }
+
+    const table = conn.query(cleanSql);
+    const { columns, rows } = mapArrowTableRows(table);
 
     return {
       columns,
       rows,
       totalRowCount: rows.length,
-      exportBytes,
     };
   } finally {
     conn.close();

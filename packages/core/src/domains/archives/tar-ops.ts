@@ -1,4 +1,4 @@
-import { gunzipSync, gzipSync, inflateSync, unzipSync, zipSync, zlibSync } from 'fflate';
+import { Gunzip, Unzlib, gunzipSync, gzipSync, unzipSync, zipSync, zlibSync, type UnzipFileInfo, type Unzipped } from 'fflate';
 import { detectFileType } from '../../detection/detect';
 import { buildZipOutputArtifact, toWinAnsiSafe } from '../../tools/binary-helpers';
 import {
@@ -9,8 +9,122 @@ import {
 } from '../../tools/runner';
 import type { ArchiveEntryInfo } from '../../worker/protocol';
 
+export const MAX_BROWSER_ARCHIVE_ENTRIES = 2000;
+export const MAX_BROWSER_ARCHIVE_BYTES = 256 * 1024 * 1024;
+
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false });
+const STREAM_CHUNK_BYTES = 65536;
+
+export function parseCompressionLevel(raw: unknown): 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 {
+  const parsed =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' && raw.trim() !== ''
+        ? Number(raw)
+        : NaN;
+  const clamped = Number.isFinite(parsed) ? Math.max(0, Math.min(9, Math.round(parsed))) : 6;
+  return clamped as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+}
+
+function concatChunks(chunks: Uint8Array[], totalBytes: number): Uint8Array {
+  const out = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+export function boundedGunzip(bytes: Uint8Array, maxBytes = MAX_BROWSER_ARCHIVE_BYTES): Uint8Array {
+  if (bytes.byteLength < 18 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) {
+    return gunzipSync(bytes);
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const isize = view.getUint32(bytes.byteLength - 4, true);
+  if (isize > maxBytes) {
+    throw new Error(`Archive exceeds maximum browser uncompressed size (${Math.round(maxBytes / (1024 * 1024))} MB).`);
+  }
+
+  let total = 0;
+  let members = 0;
+  const chunks: Uint8Array[] = [];
+  const gunzip = new Gunzip((chunk) => {
+    total += chunk.byteLength;
+    if (total > maxBytes) {
+      throw new Error(`Archive exceeds maximum browser uncompressed size (${Math.round(maxBytes / (1024 * 1024))} MB).`);
+    }
+    if (chunk.byteLength > 0) chunks.push(chunk);
+  });
+  gunzip.onmember = () => {
+    members += 1;
+  };
+
+  for (let off = 0; off < bytes.byteLength; off += STREAM_CHUNK_BYTES) {
+    const end = Math.min(bytes.byteLength, off + STREAM_CHUNK_BYTES);
+    gunzip.push(bytes.subarray(off, end), end === bytes.byteLength);
+  }
+  if (members === 0 && total !== isize) {
+    throw new Error('Corrupt or truncated GZIP stream.');
+  }
+  return concatChunks(chunks, total);
+}
+
+export function boundedUnzlib(bytes: Uint8Array, maxBytes = MAX_BROWSER_ARCHIVE_BYTES): Uint8Array {
+  let total = 0;
+  const chunks: Uint8Array[] = [];
+  const unzlib = new Unzlib((chunk) => {
+    total += chunk.byteLength;
+    if (total > maxBytes) {
+      throw new Error(`Archive exceeds maximum browser uncompressed size (${Math.round(maxBytes / (1024 * 1024))} MB).`);
+    }
+    if (chunk.byteLength > 0) chunks.push(chunk);
+  });
+
+  for (let off = 0; off < bytes.byteLength; off += STREAM_CHUNK_BYTES) {
+    const end = Math.min(bytes.byteLength, off + STREAM_CHUNK_BYTES);
+    unzlib.push(bytes.subarray(off, end), end === bytes.byteLength);
+  }
+  return concatChunks(chunks, total);
+}
+
+export function boundedUnzipSync(
+  rawBytes: Uint8Array,
+  userFilter?: (file: UnzipFileInfo) => boolean,
+): Unzipped {
+  let entryCount = 0;
+  let selectedBytes = 0;
+  const unpacked = unzipSync(rawBytes, {
+    filter: (file) => {
+      entryCount += 1;
+      if (entryCount > MAX_BROWSER_ARCHIVE_ENTRIES) {
+        throw new Error(`Archive exceeds maximum browser entry limit (${MAX_BROWSER_ARCHIVE_ENTRIES}).`);
+      }
+      if (userFilter && !userFilter(file)) {
+        return false;
+      }
+      selectedBytes += file.originalSize;
+      if (selectedBytes > MAX_BROWSER_ARCHIVE_BYTES) {
+        throw new Error(
+          `Archive exceeds maximum browser uncompressed size (${Math.round(MAX_BROWSER_ARCHIVE_BYTES / (1024 * 1024))} MB).`,
+        );
+      }
+      return true;
+    },
+  });
+
+  let actualBytes = 0;
+  for (const buf of Object.values(unpacked)) {
+    actualBytes += buf.byteLength;
+    if (actualBytes > MAX_BROWSER_ARCHIVE_BYTES) {
+      throw new Error(
+        `Archive exceeds maximum browser uncompressed size (${Math.round(MAX_BROWSER_ARCHIVE_BYTES / (1024 * 1024))} MB).`,
+      );
+    }
+  }
+  return unpacked;
+}
 
 function writeOctal(buf: Uint8Array, offset: number, length: number, value: number) {
   const oct = value.toString(8).padStart(length - 1, '0');
@@ -20,15 +134,36 @@ function writeOctal(buf: Uint8Array, offset: number, length: number, value: numb
   buf[offset + length - 1] = 0;
 }
 
+function encodeTarUstarPath(rawPath: string): { name: Uint8Array; prefix: Uint8Array } {
+  const clean = toWinAnsiSafe(rawPath);
+  const fullBytes = UTF8_ENCODER.encode(clean);
+  if (fullBytes.byteLength <= 99) {
+    return { name: fullBytes, prefix: new Uint8Array(0) };
+  }
+  for (let idx = clean.lastIndexOf('/'); idx > 0; idx = clean.lastIndexOf('/', idx - 1)) {
+    const prefixStr = clean.slice(0, idx);
+    const nameStr = clean.slice(idx + 1);
+    if (!nameStr) continue;
+    const prefixBytes = UTF8_ENCODER.encode(prefixStr);
+    const nameBytes = UTF8_ENCODER.encode(nameStr);
+    if (prefixBytes.byteLength <= 155 && nameBytes.byteLength <= 99) {
+      return { name: nameBytes, prefix: prefixBytes };
+    }
+  }
+  throw new Error(
+    `TAR path "${rawPath}" exceeds POSIX USTAR limits (max 255 chars with <=155 prefix and <=99 name).`,
+  );
+}
+
 /** Pure-TS POSIX USTAR serializer for .tar and .tar.gz creation without Node dependencies. */
 export function buildTarArchive(files: Array<{ path: string; data: Uint8Array }>): Uint8Array {
   const blocks: Uint8Array[] = [];
   const nowSec = Math.floor(Date.now() / 1000);
 
   for (const file of files) {
-    const cleanPath = toWinAnsiSafe(file.path).slice(0, 99);
+    const { name: nameBytes, prefix: prefixBytes } = encodeTarUstarPath(file.path);
     const header = new Uint8Array(512);
-    header.set(UTF8_ENCODER.encode(cleanPath), 0);
+    header.set(nameBytes, 0);
     writeOctal(header, 100, 8, 0o644);
     writeOctal(header, 108, 8, 0);
     writeOctal(header, 116, 8, 0);
@@ -38,6 +173,9 @@ export function buildTarArchive(files: Array<{ path: string; data: Uint8Array }>
     header[156] = 0x30; // regular file '0'
     header.set(UTF8_ENCODER.encode('ustar\0'), 257);
     header.set(UTF8_ENCODER.encode('00'), 263);
+    if (prefixBytes.byteLength > 0) {
+      header.set(prefixBytes, 345);
+    }
 
     let sum = 0;
     for (let i = 0; i < 512; i += 1) sum += header[i]!;
@@ -69,6 +207,7 @@ export function buildTarArchive(files: Array<{ path: string; data: Uint8Array }>
 export function parseTarArchive(bytes: Uint8Array): Map<string, Uint8Array> {
   const entries = new Map<string, Uint8Array>();
   let offset = 0;
+  let totalUncompressed = 0;
   while (offset + 512 <= bytes.length) {
     const header = bytes.subarray(offset, offset + 512);
     if (header.every((b) => b === 0)) break;
@@ -83,8 +222,17 @@ export function parseTarArchive(bytes: Uint8Array): Map<string, Uint8Array> {
     const typeFlag = header[156];
     offset += 512;
 
-    if (Number.isFinite(size) && size >= 0) {
+    if (Number.isFinite(size) && size >= 0 && offset + size <= bytes.length) {
       if ((typeFlag === 0 || typeFlag === 0x30) && fullPath) {
+        if (entries.size >= MAX_BROWSER_ARCHIVE_ENTRIES) {
+          throw new Error(`Archive exceeds maximum browser entry limit (${MAX_BROWSER_ARCHIVE_ENTRIES}).`);
+        }
+        totalUncompressed += size;
+        if (totalUncompressed > MAX_BROWSER_ARCHIVE_BYTES) {
+          throw new Error(
+            `Archive exceeds maximum browser uncompressed size (${Math.round(MAX_BROWSER_ARCHIVE_BYTES / (1024 * 1024))} MB).`,
+          );
+        }
         entries.set(fullPath, bytes.slice(offset, offset + size));
       }
       offset += Math.ceil(size / 512) * 512;
@@ -136,7 +284,7 @@ export const runTarGzipToolkit: LocalToolHandler = async (jobId, inputs, rawPara
   const input = inputs[0];
   if (!input) throw new Error('TAR Toolkit requires a .tar or .tar.gz file.');
   const raw = getInputBytes(input);
-  const tarBytes = raw[0] === 0x1f && raw[1] === 0x8b ? gunzipSync(raw) : raw;
+  const tarBytes = raw[0] === 0x1f && raw[1] === 0x8b ? boundedGunzip(raw) : raw;
   const parsed = parseTarArchive(tarBytes);
 
   if (mode === 'convert-to-zip') {
@@ -187,10 +335,10 @@ export const runGzipZlibCodec: LocalToolHandler = async (jobId, inputs, rawParam
   if (mode === 'decompress') {
     const out =
       bytes[0] === 0x1f && bytes[1] === 0x8b
-        ? gunzipSync(bytes)
+        ? boundedGunzip(bytes)
         : bytes[0] === 0x78
-          ? inflateSync(bytes)
-          : gunzipSync(bytes);
+          ? boundedUnzlib(bytes)
+          : boundedGunzip(bytes);
     const outName = input.name.replace(/\.(?:gz|zlib)$/i, '') || 'decompressed.bin';
     const detected = detectFileType(out, outName);
     return [
@@ -208,7 +356,7 @@ export const runGzipZlibCodec: LocalToolHandler = async (jobId, inputs, rawParam
     ];
   }
 
-  const level = Math.max(0, Math.min(9, Number(rawParams.level ?? 6) || 6)) as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+  const level = parseCompressionLevel(rawParams.level);
   const out = mode === 'compress-zlib' ? zlibSync(bytes, { level }) : gzipSync(bytes, { level });
   const ext = mode === 'compress-zlib' ? 'zlib' : 'gz';
   return [
@@ -226,13 +374,21 @@ export const runGzipZlibCodec: LocalToolHandler = async (jobId, inputs, rawParam
   ];
 };
 
+function isArchiveJunkPath(entryPath: string): boolean {
+  return (
+    entryPath.startsWith('__MACOSX/') ||
+    /(?:^|\/)(?:\.DS_Store|Thumbs\.db|desktop\.ini)$/i.test(entryPath) ||
+    entryPath.endsWith('/')
+  );
+}
+
 export const runArchiveDiffClean: LocalToolHandler = async (jobId, inputs, _rawParams, onProgress) => {
   if (inputs.length === 0) throw new Error('Archive Diff & Cleaner requires 1 ZIP (clean) or 2 ZIPs (diff).');
 
   if (inputs.length >= 2) {
     onProgress?.({ jobId, stage: 'processing', percent: 50, message: 'Comparing archive entry manifests' });
-    const leftMap = unzipSync(getInputBytes(inputs[0]!));
-    const rightMap = unzipSync(getInputBytes(inputs[1]!));
+    const leftMap = boundedUnzipSync(getInputBytes(inputs[0]!));
+    const rightMap = boundedUnzipSync(getInputBytes(inputs[1]!));
     const allPaths = Array.from(new Set([...Object.keys(leftMap), ...Object.keys(rightMap)])).sort();
 
     const added: string[] = [];
@@ -283,14 +439,7 @@ export const runArchiveDiffClean: LocalToolHandler = async (jobId, inputs, _rawP
 
   // Single archive: strip __MACOSX / .DS_Store / Thumbs.db junk and recompress cleanly
   const first = inputs[0]!;
-  const raw = unzipSync(getInputBytes(first));
-  const cleanMap: Record<string, Uint8Array> = {};
-  for (const [k, v] of Object.entries(raw)) {
-    if (k.startsWith('__MACOSX/') || /(?:^|\/)(?:\.DS_Store|Thumbs\.db|desktop\.ini)$/i.test(k) || k.endsWith('/')) {
-      continue;
-    }
-    cleanMap[k] = v;
-  }
+  const cleanMap = boundedUnzipSync(getInputBytes(first), (file) => !isArchiveJunkPath(file.name));
   return [
     buildZipOutputArtifact(`${jobId}-zip-clean`, `${first.name.replace(/\.zip$/i, '')}-cleaned.zip`, cleanMap),
   ];

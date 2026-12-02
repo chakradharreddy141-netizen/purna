@@ -6,11 +6,12 @@
   "bin": {
     "purna": "./dist/cli.mjs"
   },
-  "main": "./src/index.ts",
+  "main": "./dist/index.mjs",
   "types": "./src/index.ts",
   "exports": {
     ".": {
       "types": "./src/index.ts",
+      "node": "./dist/index.mjs",
       "default": "./src/index.ts"
     },
     "./domains/dev-text": {
@@ -62,7 +63,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && esbuild src/cli.ts --bundle --platform=node --format=esm --packages=external --conditions=node --outfile=dist/cli.mjs && esbuild src/bench.ts --bundle --platform=node --format=esm --packages=external --conditions=node --outfile=dist/bench.mjs",
+    "build": "tsc -p tsconfig.build.json && esbuild src/index.ts --bundle --platform=neutral --format=esm --packages=external --outfile=dist/index.mjs && esbuild src/cli.ts --bundle --platform=node --format=esm --packages=external --conditions=node --outfile=dist/cli.mjs && esbuild src/bench.ts --bundle --platform=node --format=esm --packages=external --conditions=node --outfile=dist/bench.mjs",
     "bench": "node ./dist/bench.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

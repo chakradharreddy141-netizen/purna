@@ -43,7 +43,7 @@ export function parsePageRanges(spec: string, totalPages: number): number[] {
   return indices;
 }
 
-class WorkerOffscreenCanvasFactory {
+export class WorkerOffscreenCanvasFactory {
   create(width: number, height: number) {
     const canvas = new OffscreenCanvas(Math.max(1, width), Math.max(1, height));
     const context = canvas.getContext('2d');
@@ -427,11 +427,12 @@ export const runPdfToImages: LocalToolHandler = async (jobId, inputs, rawParams,
     CanvasFactory: WorkerOffscreenCanvasFactory,
   });
 
-  const pdf = await loadingTask.promise;
-  const pageIndices = parsePageRanges(rangeSpec, pdf.numPages);
   const renderedImages: Array<{ name: string; bytes: Uint8Array; width: number; height: number }> = [];
 
   try {
+    const pdf = await loadingTask.promise;
+    const pageIndices = parsePageRanges(rangeSpec, pdf.numPages);
+
     for (let i = 0; i < pageIndices.length; i += 1) {
       const zeroIdx = pageIndices[i]!;
       onProgress?.({
@@ -442,22 +443,26 @@ export const runPdfToImages: LocalToolHandler = async (jobId, inputs, rawParams,
       });
 
       const page = await pdf.getPage(zeroIdx + 1);
-      const viewport = page.getViewport({ scale });
-      const canvas = new OffscreenCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
-      await page.render({
-        canvas: canvas as unknown as HTMLCanvasElement,
-        viewport,
-      }).promise;
+      try {
+        const viewport = page.getViewport({ scale });
+        const canvas = new OffscreenCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+        await page.render({
+          canvas: canvas as unknown as HTMLCanvasElement,
+          viewport,
+        }).promise;
 
-      const blob = await canvas.convertToBlob({ type: targetMime, quality });
-      const outBytes = new Uint8Array(await blob.arrayBuffer());
-      const padded = String(zeroIdx + 1).padStart(3, '0');
-      renderedImages.push({
-        name: `${input.name.replace(/\.pdf$/i, '')}-page-${padded}.${ext}`,
-        bytes: outBytes,
-        width: canvas.width,
-        height: canvas.height,
-      });
+        const blob = await canvas.convertToBlob({ type: targetMime, quality });
+        const outBytes = new Uint8Array(await blob.arrayBuffer());
+        const padded = String(zeroIdx + 1).padStart(3, '0');
+        renderedImages.push({
+          name: `${input.name.replace(/\.pdf$/i, '')}-page-${padded}.${ext}`,
+          bytes: outBytes,
+          width: canvas.width,
+          height: canvas.height,
+        });
+      } finally {
+        page.cleanup?.();
+      }
     }
   } finally {
     await loadingTask.destroy();
@@ -535,7 +540,10 @@ export const runImagesToPdf: LocalToolHandler = async (jobId, inputs, rawParams,
   if (inputs.length === 0) throw new Error('Images to PDF requires at least one image.');
 
   const pageSize = typeof rawParams.pageSize === 'string' ? rawParams.pageSize : 'a4';
-  const margin = typeof rawParams.margin === 'number' ? Math.max(0, rawParams.margin) : 24;
+  const margin =
+    typeof rawParams.margin === 'number' && Number.isFinite(rawParams.margin)
+      ? Math.max(0, rawParams.margin)
+      : 24;
   const rawName = typeof rawParams.outputName === 'string' ? rawParams.outputName.trim() : '';
   const filename = rawName
     ? rawName.toLowerCase().endsWith('.pdf')

@@ -1,11 +1,13 @@
 import * as duckdb from '@duckdb/duckdb-wasm';
 import {
   buildSourceRelationSql,
+  DUCKDB_PREVIEW_ROW_LIMIT,
+  mapArrowTableRows,
   normalizeCellValue,
-  stripTrailingSemicolon,
+  validateReadOnlySql,
   type DuckDbInputFile,
+  type DuckDbQueryOptions,
   type DuckDbQueryResult,
-  type TabularRow,
 } from './duckdb-types';
 
 let dbPromise: Promise<duckdb.AsyncDuckDB> | null = null;
@@ -31,7 +33,10 @@ async function getBrowserDuckDb(): Promise<duckdb.AsyncDuckDB> {
       const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
       await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
       return db;
-    })();
+    })().catch((err) => {
+      dbPromise = null;
+      throw err;
+    });
   }
   return dbPromise;
 }
@@ -40,53 +45,63 @@ export async function executeDuckDbQuery(
   inputFile: DuckDbInputFile,
   sql: string,
   exportFormat?: 'parquet' | 'csv',
+  options?: DuckDbQueryOptions,
 ): Promise<DuckDbQueryResult> {
+  const cleanSql = validateReadOnlySql(sql, options);
   const db = await getBrowserDuckDb();
   const conn = await db.connect();
+  const tag = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const safeBase = (inputFile.filename.split(/[\\/]/).pop() || 'input').replace(/[^A-Za-z0-9._-]/g, '_');
+  const uniqueInputName = `purna_in_${tag}_${safeBase}`;
+  let uniqueOutName: string | null = null;
 
   try {
-    await db.registerFileBuffer(inputFile.filename, inputFile.bytes);
-    const sourceExpr = buildSourceRelationSql(inputFile);
+    await db.registerFileBuffer(uniqueInputName, inputFile.bytes);
+    const sourceExpr = buildSourceRelationSql({ ...inputFile, filename: uniqueInputName });
     await conn.query(`CREATE OR REPLACE TEMP VIEW input AS SELECT * FROM ${sourceExpr}`);
 
-    const cleanSql = stripTrailingSemicolon(sql) || 'SELECT * FROM input';
-    const table = await conn.query(cleanSql);
-    const columns = table.schema.fields.map((f) => f.name);
-    const rawRows = table.toArray();
-    const rows: TabularRow[] = rawRows.map((rowObj) => {
-      const json = (rowObj as { toJSON(): Record<string, unknown> }).toJSON();
-      const out: TabularRow = {};
-      for (const col of columns) {
-        out[col] = normalizeCellValue(json[col]);
-      }
-      return out;
-    });
+    if (exportFormat === 'parquet' || exportFormat === 'csv') {
+      uniqueOutName = `purna_out_${tag}.${exportFormat}`;
+      const copySql =
+        exportFormat === 'parquet'
+          ? `COPY (${cleanSql}) TO '${uniqueOutName}' (FORMAT PARQUET)`
+          : `COPY (${cleanSql}) TO '${uniqueOutName}' (HEADER, DELIMITER ',')`;
+      await conn.query(copySql);
+      const exportBytes = new Uint8Array(await db.copyFileToBuffer(uniqueOutName));
 
-    let exportBytes: Uint8Array | undefined;
-    if (exportFormat === 'parquet') {
-      const outFile = `out_${Date.now()}.parquet`;
-      await conn.query(`COPY (${cleanSql}) TO '${outFile}' (FORMAT PARQUET)`);
-      exportBytes = new Uint8Array(await db.copyFileToBuffer(outFile));
-      await db.dropFile(outFile);
-    } else if (exportFormat === 'csv') {
-      const outFile = `out_${Date.now()}.csv`;
-      await conn.query(`COPY (${cleanSql}) TO '${outFile}' (HEADER, DELIMITER ',')`);
-      exportBytes = new Uint8Array(await db.copyFileToBuffer(outFile));
-      await db.dropFile(outFile);
+      const previewTable = await conn.query(
+        `SELECT * FROM (${cleanSql}) AS _purna_preview LIMIT ${DUCKDB_PREVIEW_ROW_LIMIT}`,
+      );
+      const { columns, rows } = mapArrowTableRows(previewTable);
+      const countTable = await conn.query(`SELECT COUNT(*) AS cnt FROM (${cleanSql}) AS _purna_count`);
+      const countRow = countTable.toArray()[0] as { toJSON(): Record<string, unknown> } | undefined;
+      const totalRowCount = Number(normalizeCellValue(countRow?.toJSON().cnt) ?? rows.length) || rows.length;
+
+      return {
+        columns,
+        rows,
+        totalRowCount,
+        exportBytes,
+      };
     }
+
+    const table = await conn.query(cleanSql);
+    const { columns, rows } = mapArrowTableRows(table);
 
     return {
       columns,
       rows,
       totalRowCount: rows.length,
-      exportBytes,
     };
   } finally {
     await conn.close();
-    try {
-      await db.dropFile(inputFile.filename);
-    } catch {
-      // Ignore cleanup errors for missing temp buffer
+    for (const p of [uniqueInputName, uniqueOutName]) {
+      if (!p) continue;
+      try {
+        await db.dropFile(p);
+      } catch {
+        // Ignore cleanup errors for missing temp buffer
+      }
     }
   }
 }

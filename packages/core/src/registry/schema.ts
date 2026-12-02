@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+// Avoid probing Function("") under strict browser Content-Security-Policy (no 'unsafe-eval').
+z.config({ jitless: true });
+
 export const ToolDomainSchema = z.enum([
   'pdf',
   'docs',

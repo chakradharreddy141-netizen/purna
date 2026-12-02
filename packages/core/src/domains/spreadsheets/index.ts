@@ -11,7 +11,25 @@ import {
   type LocalToolHandler,
 } from '../../tools/runner';
 import type { WorkerInputPayload } from '../../worker/protocol';
-import { normalizeCellValue, type TabularRow } from './duckdb-types';
+import {
+  normalizeCellValue,
+  sanitizeFormulaCell,
+  sanitizeRowsForSpreadsheetExport,
+  type TabularRow,
+} from './duckdb-types';
+
+function sanitizeWorksheetCells(sheet: XLSX.WorkSheet): void {
+  for (const addr of Object.keys(sheet)) {
+    if (addr.startsWith('!')) continue;
+    const cell = sheet[addr] as XLSX.CellObject | undefined;
+    if (!cell || typeof cell.v !== 'string') continue;
+    const safe = sanitizeFormulaCell(cell.v);
+    if (safe !== cell.v) {
+      cell.v = safe;
+      delete cell.w;
+    }
+  }
+}
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const PARQUET_MIME = 'application/vnd.apache.parquet';
@@ -121,7 +139,7 @@ async function serializeDataset(
     };
   }
 
-  const sheet = XLSX.utils.json_to_sheet(dataset.rows);
+  const sheet = XLSX.utils.json_to_sheet(sanitizeRowsForSpreadsheetExport(dataset.rows));
   if (targetFormat === 'tsv') {
     const tsv = XLSX.utils.sheet_to_csv(sheet, { FS: '\t' });
     return {
@@ -230,6 +248,7 @@ export const runSpreadsheetMergeSplit: LocalToolHandler = async (
 
     for (const name of wb.SheetNames) {
       const sheet = wb.Sheets[name]!;
+      sanitizeWorksheetCells(sheet);
       const csv = XLSX.utils.sheet_to_csv(sheet);
       const safeFile = `${name.replace(/[^a-zA-Z0-9._-]/g, '_')}.csv`;
       const encoded = new TextEncoder().encode(csv);
@@ -315,6 +334,7 @@ export const runSpreadsheetMergeSplit: LocalToolHandler = async (
     const stem = input.name.replace(/\.[^.]+$/, '');
     for (const origSheet of inWb.SheetNames) {
       const sheet = inWb.Sheets[origSheet]!;
+      sanitizeWorksheetCells(sheet);
       const label = inWb.SheetNames.length > 1 ? `${stem}_${origSheet}` : stem;
       const finalName = uniqueSheetName(label, usedNames);
       XLSX.utils.book_append_sheet(outWb, sheet, finalName);
@@ -359,9 +379,20 @@ export const runDataCleanDedupe: LocalToolHandler = async (
   const dataset = await parseInputDataset(input);
 
   const trimWhitespace = rawParams.trimWhitespace !== false;
-  const dropEmptyRows = rawParams.dropEmptyRows !== false;
+  const dropEmptyRows =
+    typeof rawParams.dropEmptyRows === 'boolean'
+      ? rawParams.dropEmptyRows
+      : typeof rawParams.removeEmptyRows === 'boolean'
+        ? rawParams.removeEmptyRows
+        : true;
+  const deduplicate = rawParams.deduplicate !== false;
   const keyColumnsRaw = typeof rawParams.keyColumns === 'string' ? rawParams.keyColumns.trim() : '';
-  const outputFormat = typeof rawParams.outputFormat === 'string' ? rawParams.outputFormat : 'csv';
+  const outputFormat =
+    typeof rawParams.outputFormat === 'string' && rawParams.outputFormat.trim()
+      ? rawParams.outputFormat.trim()
+      : typeof rawParams.targetFormat === 'string' && rawParams.targetFormat.trim()
+        ? rawParams.targetFormat.trim()
+        : 'csv';
 
   const keyCols = keyColumnsRaw
     ? keyColumnsRaw
@@ -389,9 +420,11 @@ export const runDataCleanDedupe: LocalToolHandler = async (
 
     if (dropEmptyRows && !hasValue) continue;
 
-    const dedupeKey = JSON.stringify(keyCols.map((k) => normalizedRow[k] ?? null));
-    if (seen.has(dedupeKey)) continue;
-    seen.add(dedupeKey);
+    if (deduplicate) {
+      const dedupeKey = JSON.stringify(keyCols.map((k) => normalizedRow[k] ?? null));
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+    }
     cleanedRows.push(normalizedRow);
   }
 

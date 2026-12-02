@@ -22,6 +22,7 @@ from workers.shared.sandbox import (
     safe_extract_zip,
     sanitize_filename,
     validate_zip_archive,
+    verify_extracted_tree,
 )
 from workers.shared.worker_runtime import run_isolated_worker_job
 
@@ -413,6 +414,23 @@ def _unique_archive_name(raw_name: str, idx: int, seen: set[str]) -> str:
         counter += 1
 
 
+def _extract_with_7z_cli(
+    seven_z: str,
+    src_path: Path,
+    extract_dir: Path,
+    password: str,
+    cwd: Path,
+) -> None:
+    if zipfile.is_zipfile(src_path):
+        validate_zip_archive(src_path, extract_dir)
+    _validate_7z_cli_listing(seven_z, src_path, extract_dir, password or None, cwd)
+    cmd = [seven_z, "x", "-y", f"-o{extract_dir}"]
+    cmd.append(f"-p{password}" if password else "-p-")
+    cmd.append(str(src_path))
+    run_safe_cli(cmd, cwd=cwd, timeout_sec=180)
+    verify_extracted_tree(extract_dir, DEFAULT_MAX_ARCHIVE_BYTES)
+
+
 def _handle_archive_pro_7z(
     inputs: list[tuple[Path, dict[str, str]]], params: dict[str, Any], out_dir: Path, progress
 ) -> dict[str, Any]:
@@ -428,22 +446,16 @@ def _handle_archive_pro_7z(
         if zipfile.is_zipfile(src_path) and not password:
             safe_extract_zip(src_path, extract_dir)
         elif meta["mime"] == "application/x-7z-compressed" or src_path.suffix.lower() == ".7z":
-            safe_extract_7z(src_path, extract_dir, password=password or None)
+            try:
+                safe_extract_7z(src_path, extract_dir, password=password or None)
+            except (py7zr.exceptions.UnsupportedCompressionMethodError, NotImplementedError):
+                if not seven_z:
+                    raise
+                shutil.rmtree(extract_dir, ignore_errors=True)
+                extract_dir.mkdir(parents=True, exist_ok=True)
+                _extract_with_7z_cli(seven_z, src_path, extract_dir, password, out_dir.parent)
         elif seven_z:
-            if zipfile.is_zipfile(src_path):
-                validate_zip_archive(src_path, extract_dir)
-            _validate_7z_cli_listing(seven_z, src_path, extract_dir, password or None, out_dir.parent)
-            cmd = [seven_z, "x", "-y", f"-o{extract_dir}"]
-            if password:
-                cmd.append(f"-p{password}")
-            else:
-                cmd.append("-p-")
-            cmd.append(str(src_path))
-            run_safe_cli(cmd, cwd=out_dir.parent, timeout_sec=180)
-            for item in extract_dir.rglob("*"):
-                if item.is_symlink():
-                    item.unlink(missing_ok=True)
-                    raise ValueError(f"Symbolic links inside archives are not permitted: {item.name}")
+            _extract_with_7z_cli(seven_z, src_path, extract_dir, password, out_dir.parent)
         else:
             raise RuntimeError("7z CLI is required to extract RAR/ISO archives.")
 
@@ -473,32 +485,36 @@ def _handle_archive_pro_7z(
             },
         }
 
-    # create-7z
+    # create-7z: always use in-process py7zr first so passwords never appear in process args
     out_name = sanitize_filename(str(params.get("archiveName") or "archive.7z"), "archive.7z")
     if not out_name.lower().endswith(".7z"):
         out_name = f"{out_name}.7z"
     out_7z = out_dir / out_name
     entries = []
     seen_names: set[str] = set()
+    staged_inputs: list[tuple[Path, str]] = []
+    for idx, (fp, meta) in enumerate(inputs):
+        name = _unique_archive_name(meta["filename"], idx, seen_names)
+        staged_inputs.append((fp, name))
+        entries.append({"path": name, "size": fp.stat().st_size, "compressedSize": 0, "isDirectory": False})
 
-    if seven_z:
+    try:
+        with py7zr.SevenZipFile(out_7z, mode="w", password=password or None) as zf:
+            for fp, name in staged_inputs:
+                zf.write(fp, arcname=name)
+    except (py7zr.exceptions.ArchiveError, NotImplementedError):
+        if not seven_z:
+            raise
+        out_7z.unlink(missing_ok=True)
         staged = out_dir.parent / "stage"
         staged.mkdir(parents=True, exist_ok=True)
-        for idx, (fp, meta) in enumerate(inputs):
-            name = _unique_archive_name(meta["filename"], idx, seen_names)
+        for fp, name in staged_inputs:
             shutil.copyfile(fp, staged / name)
-            entries.append({"path": name, "size": fp.stat().st_size, "compressedSize": 0, "isDirectory": False})
         cmd = [seven_z, "a", "-t7z", "-mx=5", "-y"]
         if password:
             cmd.extend([f"-p{password}", "-mhe=on"])
         cmd.extend([str(out_7z), "."])
         run_safe_cli(cmd, cwd=staged, timeout_sec=180)
-    else:
-        with py7zr.SevenZipFile(out_7z, mode="w", password=password or None) as zf:
-            for idx, (fp, meta) in enumerate(inputs):
-                name = _unique_archive_name(meta["filename"], idx, seen_names)
-                zf.write(fp, arcname=name)
-                entries.append({"path": name, "size": fp.stat().st_size, "compressedSize": 0, "isDirectory": False})
 
     return {
         "localPath": out_7z,

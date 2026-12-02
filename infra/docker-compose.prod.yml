@@ -7,7 +7,7 @@
 
 services:
   redis:
-    image: redis:7-alpine
+    image: redis:7.4.2-alpine
     restart: unless-stopped
     command:
       [
@@ -80,6 +80,7 @@ services:
     volumes:
       - ../infra/scripts:/app/scripts:ro
     networks:
+      - internal_net
       - egress_net
     command: ["python", "/app/scripts/configure_bucket_ttl.py"]
     restart: "no"
@@ -132,6 +133,37 @@ services:
       timeout: 5s
       retries: 5
 
+  s3-egress-proxy:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    user: appuser
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    pids_limit: 128
+    mem_limit: 256m
+    expose:
+      - "8888"
+    volumes:
+      - ../infra/egress-proxy:/app/egress-proxy:ro
+    environment:
+      S3_ENDPOINT: ${S3_ENDPOINT:?Set S3_ENDPOINT}
+    networks:
+      - internal_net
+      - egress_net
+    command: ["python", "/app/egress-proxy/proxy.py"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8888), 2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   worker-docs:
     build:
       context: ..
@@ -139,6 +171,8 @@ services:
     restart: unless-stopped
     depends_on:
       redis:
+        condition: service_healthy
+      s3-egress-proxy:
         condition: service_healthy
     security_opt:
       - no-new-privileges:true
@@ -153,6 +187,9 @@ services:
       PURNA_ENV: production
       HOME: /tmp
       TMPDIR: /tmp
+      HTTPS_PROXY: http://s3-egress-proxy:8888
+      HTTP_PROXY: http://s3-egress-proxy:8888
+      NO_PROXY: redis,minio,localhost,127.0.0.1
       SIGNING_SECRET: ${SIGNING_SECRET:?Set high-entropy SIGNING_SECRET}
       STORAGE_MODE: s3
       DISPATCH_MODE: celery
@@ -167,7 +204,6 @@ services:
       OBJECT_TTL_SEC: ${OBJECT_TTL_SEC:-3600}
     networks:
       - internal_net
-      - egress_net
     command: ["celery", "-A", "docs_worker.tasks:celery_app", "worker", "-Q", "docs_books_archives", "--concurrency=2", "--loglevel=info"]
     mem_limit: 2g
 
@@ -178,6 +214,8 @@ services:
     restart: unless-stopped
     depends_on:
       redis:
+        condition: service_healthy
+      s3-egress-proxy:
         condition: service_healthy
     security_opt:
       - no-new-privileges:true
@@ -193,6 +231,9 @@ services:
       HOME: /tmp
       TMPDIR: /tmp
       MAGICK_TEMPORARY_PATH: /tmp
+      HTTPS_PROXY: http://s3-egress-proxy:8888
+      HTTP_PROXY: http://s3-egress-proxy:8888
+      NO_PROXY: redis,minio,localhost,127.0.0.1
       SIGNING_SECRET: ${SIGNING_SECRET:?Set high-entropy SIGNING_SECRET}
       STORAGE_MODE: s3
       DISPATCH_MODE: celery
@@ -207,7 +248,6 @@ services:
       OBJECT_TTL_SEC: ${OBJECT_TTL_SEC:-3600}
     networks:
       - internal_net
-      - egress_net
     command: ["celery", "-A", "media_worker.tasks:celery_app", "worker", "-Q", "media_transcode", "--concurrency=1", "--loglevel=info"]
     mem_limit: 4g
 
@@ -296,7 +336,7 @@ services:
       - egress_net
 
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2.9.1-alpine
     restart: unless-stopped
     depends_on:
       api:

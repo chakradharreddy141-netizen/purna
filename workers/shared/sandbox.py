@@ -423,6 +423,23 @@ def safe_extract_zip(
     return extracted
 
 
+def verify_extracted_tree(dest_root: Path, max_total_bytes: int = DEFAULT_MAX_ARCHIVE_BYTES) -> int:
+    """Reject symlinks and wipe dest_root if actual extracted bytes on disk exceed max_total_bytes."""
+    total_bytes = 0
+    for extracted_item in dest_root.rglob("*"):
+        if extracted_item.is_symlink():
+            shutil.rmtree(dest_root, ignore_errors=True)
+            raise ValueError(f"Symbolic links inside archives are not permitted: {extracted_item.name}")
+        if extracted_item.is_file():
+            total_bytes += extracted_item.stat().st_size
+    if total_bytes > max_total_bytes:
+        shutil.rmtree(dest_root, ignore_errors=True)
+        raise ValueError(
+            f"Archive uncompressed size exceeds security limit ({total_bytes} > {max_total_bytes} bytes)."
+        )
+    return total_bytes
+
+
 def safe_extract_7z(
     archive_path: Path,
     dest_dir: Path,
@@ -460,11 +477,12 @@ def safe_extract_7z(
                 )
             planned.append(target)
 
-        zf.extractall(path=dest_root)
+        try:
+            zf.extractall(path=dest_root)
+        except Exception:
+            shutil.rmtree(dest_root, ignore_errors=True)
+            raise
 
-    for extracted_item in dest_root.rglob("*"):
-        if extracted_item.is_symlink():
-            extracted_item.unlink(missing_ok=True)
-            raise ValueError(f"Symbolic links inside archives are not permitted: {extracted_item.name}")
+    verify_extracted_tree(dest_root, max_total_bytes)
 
     return planned

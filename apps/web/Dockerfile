@@ -1,5 +1,5 @@
 # Multi-stage production container for Purna Next.js workbench (runs cleanly behind HTTPS/Caddy)
-FROM node:22-alpine AS builder
+FROM node:22.14-alpine AS builder
 
 WORKDIR /app
 ARG NEXT_PUBLIC_API_URL=http://localhost:8000
@@ -22,7 +22,7 @@ COPY apps/web ./apps/web
 
 RUN npm run build --workspace=@purna/core && npm run build --workspace=@purna/web
 
-FROM node:22-alpine AS runner
+FROM node:22.14-alpine AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production \

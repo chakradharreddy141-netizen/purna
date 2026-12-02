@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import importlib.util
 import io
 import json
 import math
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -20,6 +23,7 @@ import yaml
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from apps.api.src.celery_app import celery_app
 from apps.api.src.config import get_settings
 from apps.api.src.job_store import JobStore
 from apps.api.src.manifest import CLOUD_TOOL_MANIFEST
@@ -550,14 +554,21 @@ def test_ai_worker_upload_traversal_size_cap_caching_and_openai_fix(
 
 def test_compose_yaml_and_caddy_hardening() -> None:
     dev_compose = yaml.safe_load((_REPO_ROOT / "infra" / "docker-compose.yml").read_text(encoding="utf-8"))
+    assert dev_compose["services"]["redis"]["image"] == "redis:7.4.2-alpine"
+    assert dev_compose["services"]["minio"]["image"] == "minio/minio:RELEASE.2025-02-18T16-25-55Z"
     for svc in ("api", "worker-docs", "worker-media", "janitor"):
         assert "SIGNING_SECRET" in dev_compose["services"][svc]["environment"]
 
     prod_compose = yaml.safe_load((_REPO_ROOT / "infra" / "docker-compose.prod.yml").read_text(encoding="utf-8"))
+    assert prod_compose["services"]["redis"]["image"] == "redis:7.4.2-alpine"
+    assert prod_compose["services"]["caddy"]["image"] == "caddy:2.9.1-alpine"
+    assert prod_compose["services"]["minio"]["image"] == "minio/minio:RELEASE.2025-02-18T16-25-55Z"
+    assert "internal_net" in prod_compose["services"]["minio"]["networks"]
+    assert prod_compose["networks"]["internal_net"]["internal"] is True
+
     redis_cmd = " ".join(prod_compose["services"]["redis"]["command"])
     assert "--requirepass" in redis_cmd
     assert "--appendonly" in redis_cmd
-    assert prod_compose["services"]["minio"]["image"] != "minio/minio:latest"
     assert prod_compose["services"]["ai-worker"]["read_only"] is True
     assert prod_compose["services"]["ai-worker"]["pids_limit"] == 256
     assert prod_compose["services"]["ai-worker"]["mem_limit"] == "4g"
@@ -565,6 +576,216 @@ def test_compose_yaml_and_caddy_hardening() -> None:
     assert "size=2g" in prod_compose["services"]["worker-media"]["tmpfs"][0]
     assert prod_compose["services"]["web"]["ports"] == ["127.0.0.1:3000:3000"]
 
+    proxy_svc = prod_compose["services"]["s3-egress-proxy"]
+    assert proxy_svc["user"] == "appuser"
+    assert proxy_svc["read_only"] is True
+    assert proxy_svc["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in proxy_svc["security_opt"]
+    assert proxy_svc["pids_limit"] == 128
+    assert proxy_svc["mem_limit"] == "256m"
+    assert set(proxy_svc["networks"]) == {"internal_net", "egress_net"}
+    assert proxy_svc["command"] == ["python", "/app/egress-proxy/proxy.py"]
+
+    for worker_name in ("worker-docs", "worker-media"):
+        worker_svc = prod_compose["services"][worker_name]
+        assert worker_svc["networks"] == ["internal_net"]
+        assert worker_svc["environment"]["HTTPS_PROXY"] == "http://s3-egress-proxy:8888"
+        assert worker_svc["environment"]["HTTP_PROXY"] == "http://s3-egress-proxy:8888"
+        assert "redis" in worker_svc["environment"]["NO_PROXY"]
+        assert "minio" in worker_svc["environment"]["NO_PROXY"]
+
+    for df_rel in (
+        "apps/api/Dockerfile",
+        "workers/docs-books-archives/Dockerfile",
+        "workers/media-transcode/Dockerfile",
+        "workers/ai/Dockerfile",
+    ):
+        assert "FROM python:3.12.9-slim" in (_REPO_ROOT / df_rel).read_text(encoding="utf-8")
+    web_df = (_REPO_ROOT / "apps" / "web" / "Dockerfile").read_text(encoding="utf-8")
+    assert web_df.count("FROM node:22.14-alpine") == 2
+
     caddyfile = (_REPO_ROOT / "infra" / "caddy" / "Caddyfile").read_text(encoding="utf-8")
-    for header_tok in ("X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy", "Permissions-Policy", "-Server"):
+    for header_tok in (
+        "X-Content-Type-Options",
+        "X-Frame-Options",
+        "Referrer-Policy",
+        "Permissions-Policy",
+        'Cross-Origin-Resource-Policy "cross-origin"',
+        "-Server",
+    ):
         assert header_tok in caddyfile
+
+    env_prod = (_REPO_ROOT / "infra" / ".env.prod.example").read_text(encoding="utf-8")
+    assert "https://purna-phi.vercel.app" in env_prod
+    assert "<VERCEL_TEAM_SLUG>" in env_prod
+    assert celery_app.conf.result_expires == 3600
+
+
+def _load_egress_proxy_module():
+    proxy_path = _REPO_ROOT / "infra" / "egress-proxy" / "proxy.py"
+    spec = importlib.util.spec_from_file_location("egress_proxy", proxy_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["egress_proxy"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_egress_proxy_allowlist_ssrf_and_live_connect_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    proxy = _load_egress_proxy_module()
+
+    assert proxy.parse_allowed_target(s3_endpoint="https://acct123.r2.cloudflarestorage.com") == (
+        "acct123.r2.cloudflarestorage.com",
+        443,
+    )
+    assert proxy.parse_allowed_target(s3_endpoint="http://minio:9000") == ("minio", 9000)
+
+    for blocked in ("169.254.169.254", "127.0.0.1", "10.0.0.1", "172.16.0.5", "192.168.1.10", "::1", "fe80::1", "::ffff:169.254.169.254"):
+        assert proxy.is_blocked_ip(blocked) is True
+    assert proxy.is_blocked_ip("104.18.0.1") is False
+
+    assert proxy.is_allowed_connect_target("r2.example.com", 443, "r2.example.com", 443) is True
+    assert proxy.is_allowed_connect_target("evil.example.com", 443, "r2.example.com", 443) is False
+    assert proxy.is_allowed_connect_target("r2.example.com", 22, "r2.example.com", 443) is False
+    assert proxy.is_allowed_connect_target("169.254.169.254", 80, "r2.example.com", 443) is False
+    assert proxy.is_allowed_connect_target("127.0.0.1", 443, "127.0.0.1", 443, allow_internal=False) is False
+    assert proxy.is_allowed_connect_target("127.0.0.1", 443, "127.0.0.1", 443, allow_internal=True) is True
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *_a: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", port))],
+    )
+    with pytest.raises(ValueError, match="Blocked"):
+        proxy.resolve_and_verify_target("r2.example.com", 443, allow_internal=False)
+    assert proxy.resolve_and_verify_target("r2.example.com", 443, allow_internal=True) == ["169.254.169.254"]
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *_a: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("104.18.0.1", port))],
+    )
+    assert proxy.resolve_and_verify_target("r2.example.com", 443, allow_internal=False) == ["104.18.0.1"]
+    monkeypatch.undo()
+
+    async def _exercise_live_proxy() -> None:
+        server = await proxy.start_proxy_server(
+            "127.0.0.1",
+            0,
+            allowed_host="r2.example.com",
+            allowed_port=443,
+            allow_internal=False,
+        )
+        port = server.sockets[0].getsockname()[1]
+        try:
+            for req in (
+                b"CONNECT evil.com:443 HTTP/1.1\r\nHost: evil.com:443\r\n\r\n",
+                b"CONNECT 169.254.169.254:80 HTTP/1.1\r\nHost: 169.254.169.254:80\r\n\r\n",
+                b"CONNECT 127.0.0.1:6379 HTTP/1.1\r\nHost: 127.0.0.1:6379\r\n\r\n",
+                b"GET http://evil.com/ HTTP/1.1\r\nHost: evil.com\r\n\r\n",
+            ):
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                writer.write(req)
+                await writer.drain()
+                resp = await asyncio.wait_for(reader.read(1024), timeout=3.0)
+                writer.close()
+                assert resp.startswith(b"HTTP/1.1 403 Forbidden"), f"Unexpected response for {req!r}: {resp!r}"
+        finally:
+            server.close()
+            await server.wait_closed()
+
+        # Verify valid CONNECT tunnel works end-to-end when explicitly allowed
+        async def _echo(er: asyncio.StreamReader, ew: asyncio.StreamWriter) -> None:
+            data = await er.read(64)
+            ew.write(data)
+            await ew.drain()
+            ew.close()
+
+        echo_srv = await asyncio.start_server(_echo, "127.0.0.1", 0)
+        echo_port = echo_srv.sockets[0].getsockname()[1]
+        allow_srv = await proxy.start_proxy_server(
+            "127.0.0.1",
+            0,
+            allowed_host="127.0.0.1",
+            allowed_port=echo_port,
+            allow_internal=True,
+        )
+        allow_port = allow_srv.sockets[0].getsockname()[1]
+        try:
+            reader, writer = await asyncio.open_connection("127.0.0.1", allow_port)
+            writer.write(f"CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\n\r\n".encode())
+            await writer.drain()
+            status = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=3.0)
+            assert status.startswith(b"HTTP/1.1 200")
+            writer.write(b"ping")
+            await writer.drain()
+            assert await asyncio.wait_for(reader.read(16), timeout=3.0) == b"ping"
+            writer.close()
+        finally:
+            allow_srv.close()
+            await allow_srv.wait_closed()
+            echo_srv.close()
+            await echo_srv.wait_closed()
+
+    asyncio.run(_exercise_live_proxy())
+
+
+def test_create_7z_with_password_uses_in_process_py7zr_and_no_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    f1 = tmp_path / "in_0_secret.txt"
+    f1.write_bytes(b"confidential payload")
+    out_dir = tmp_path / "out_7z"
+    out_dir.mkdir()
+
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/7z")
+
+    def _forbid_cli(*_a, **_kw):
+        raise AssertionError("run_safe_cli must not be called when py7zr creates encrypted .7z")
+
+    monkeypatch.setattr(docs_tasks, "run_safe_cli", _forbid_cli)
+    res = docs_tasks._handle_archive_pro_7z(
+        [(f1, {"filename": "secret.txt", "mime": "text/plain"})],
+        {"action": "create-7z", "archiveName": "locked.7z", "password": "NoPsExposure!42"},
+        out_dir,
+        lambda *_a: None,
+    )
+    assert res["localPath"].is_file()
+    with py7zr.SevenZipFile(res["localPath"], mode="r", password="NoPsExposure!42") as zf:
+        assert zf.getnames() == ["secret.txt"]
+
+
+def test_safe_extract_7z_wipes_dest_when_actual_bytes_exceed_limit_despite_lying_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dummy_7z = tmp_path / "lying.7z"
+    dummy_7z.write_bytes(b"7z\xbc\xaf\x27\x1c")
+    dest_dir = tmp_path / "out_lying"
+
+    class Lying7z:
+        def __init__(self, *_a, **_kw) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a) -> None:
+            pass
+
+        def list(self):
+            return [
+                SimpleNamespace(
+                    filename="bomb.txt",
+                    uncompressed=8,
+                    is_directory=False,
+                    is_symlink=False,
+                )
+            ]
+
+        def extractall(self, path: Path) -> None:
+            (Path(path) / "bomb.txt").write_bytes(b"X" * 2048)
+
+    monkeypatch.setattr(py7zr, "SevenZipFile", Lying7z)
+    with pytest.raises(ValueError, match="security limit"):
+        safe_extract_7z(dummy_7z, dest_dir, max_total_bytes=256)
+    assert not dest_dir.exists()

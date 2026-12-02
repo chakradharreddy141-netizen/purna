@@ -121,39 +121,43 @@ def test_ai_document_proxies_to_openai_compatible_endpoint(monkeypatch: pytest.M
 def test_cors_origin_regex_allows_vercel_preview_origins(monkeypatch: pytest.MonkeyPatch) -> None:
     from apps.api.src.config import get_settings
 
-    monkeypatch.setenv("CORS_ORIGINS", "https://purna.example.com")
-    monkeypatch.setenv("CORS_ORIGIN_REGEX", r"^https://purna(?:-[a-zA-Z0-9-]+)*\.vercel\.app$")
+    monkeypatch.setenv("CORS_ORIGINS", "https://purna-phi.vercel.app,https://purna.example.com")
+    monkeypatch.setenv("CORS_ORIGIN_REGEX", r"^https://purna(?:-[a-zA-Z0-9-]+)?-teamxyz-projects\.vercel\.app$")
     get_settings.cache_clear()
     try:
         client = TestClient(create_app())
-        allowed = client.options(
+        allowed_preview = client.options(
             "/v1/health",
             headers={
-                "Origin": "https://purna-preview-123.vercel.app",
+                "Origin": "https://purna-git-main-teamxyz-projects.vercel.app",
                 "Access-Control-Request-Method": "GET",
             },
         )
-        assert allowed.status_code == 200
-        assert allowed.headers.get("access-control-allow-origin") == "https://purna-preview-123.vercel.app"
+        assert allowed_preview.status_code == 200
+        assert (
+            allowed_preview.headers.get("access-control-allow-origin")
+            == "https://purna-git-main-teamxyz-projects.vercel.app"
+        )
 
         allowed_prod = client.options(
             "/v1/health",
             headers={
-                "Origin": "https://purna.vercel.app",
+                "Origin": "https://purna-phi.vercel.app",
                 "Access-Control-Request-Method": "GET",
             },
         )
         assert allowed_prod.status_code == 200
-        assert allowed_prod.headers.get("access-control-allow-origin") == "https://purna.vercel.app"
+        assert allowed_prod.headers.get("access-control-allow-origin") == "https://purna-phi.vercel.app"
 
-        blocked = client.options(
-            "/v1/health",
-            headers={
-                "Origin": "https://evil-app.vercel.app",
-                "Access-Control-Request-Method": "GET",
-            },
-        )
-        assert "access-control-allow-origin" not in blocked.headers
+        for blocked_origin in ("https://evil-app.vercel.app", "https://purna-other-team.vercel.app"):
+            blocked = client.options(
+                "/v1/health",
+                headers={
+                    "Origin": blocked_origin,
+                    "Access-Control-Request-Method": "GET",
+                },
+            )
+            assert "access-control-allow-origin" not in blocked.headers
     finally:
         get_settings.cache_clear()
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
+import anyio
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -135,8 +136,10 @@ async def direct_signed_put_upload(
                         status_code=413,
                         detail=f"File exceeds {settings.max_upload_mb} MB limit.",
                     )
-                fh.write(chunk)
-        storage.finalize_staged_upload(tmp_target, target, total_bytes, mime=mime, filename=name)
+                await anyio.to_thread.run_sync(fh.write, chunk)
+        await anyio.to_thread.run_sync(
+            lambda: storage.finalize_staged_upload(tmp_target, target, total_bytes, mime=mime, filename=name)
+        )
     except BaseException:
         tmp_target.unlink(missing_ok=True)
         raise

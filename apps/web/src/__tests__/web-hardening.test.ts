@@ -578,4 +578,33 @@ describe('Purna Web Hardening, Security & Resilience', () => {
     expect(draft.description).toBe('Batch test');
     expect(draft.createdAt).toBe('2026-12-02T00:00:00.000Z');
   });
+
+  it('keeps cross-origin S3 downloads and /v1/ APIs NetworkOnly in sw.ts and rejects sibling jobs on resetDomainWorker', async () => {
+    const swSrc = fs.readFileSync(path.join(webRoot, 'src', 'app', 'sw.ts'), 'utf8');
+    expect(swSrc).toContain('NetworkOnly');
+    expect(swSrc).toContain('...bypassRoutes, ...engineRuntimeCaching, ...defaultCache');
+
+    const { resetDomainWorker, runLocalToolJob, isJobCancelledError } = await import('@/lib/worker-client');
+
+    class IdleWorker {
+      onerror: ((ev: ErrorEvent) => void) | null = null;
+      onmessageerror: (() => void) | null = null;
+      addEventListener() {}
+      removeEventListener() {}
+      postMessage() {}
+      terminate() {}
+    }
+    vi.stubGlobal('Worker', IdleWorker);
+
+    const p1 = runLocalToolJob('pdf', {
+      jobId: 'sib-1',
+      toolId: 'pdf-merge',
+      inputs: [],
+      params: {},
+    });
+    await Promise.resolve();
+    resetDomainWorker('pdf');
+
+    await expect(p1).rejects.toSatisfy((err: unknown) => isJobCancelledError(err));
+  });
 });

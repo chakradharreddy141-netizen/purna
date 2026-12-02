@@ -10,6 +10,7 @@ COPY apps/api/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
 COPY workers/shared /app/workers/shared
+COPY workers/ai /app/workers/ai
 COPY apps/api/src /app/apps/api/src
 
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin appuser \

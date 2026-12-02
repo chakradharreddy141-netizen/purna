@@ -22,7 +22,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { ParameterPanel } from '@/components/parameter-panel';
 import { useWorkflowBatch } from '@/hooks/use-workflow-batch';
-import { getCloudApiBase } from '@/lib/cloud-client';
+import { getCloudApiBase, isCloudApiConfigured } from '@/lib/cloud-client';
 import { detectNativeRuntime, shareOrDownloadArtifact, type NativeRuntimeInfo } from '@/lib/native-bridge';
 
 export default function WorkflowsPage() {
@@ -80,6 +80,15 @@ export default function WorkflowsPage() {
       if (active) setNativeInfo(info);
     });
     void (async () => {
+      if (!isCloudApiConfigured()) {
+        if (active) {
+          setAiStatus({
+            configured: false,
+            hint: 'Cloud AI API is optional and offline in pure-local mode; local Tesseract OCR & IndexedDB Workflows remain active.',
+          });
+        }
+        return;
+      }
       try {
         const res = await fetch(`${getCloudApiBase()}/v1/ai/status`);
         if (!active) return;
@@ -118,9 +127,12 @@ export default function WorkflowsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: aiInputText, task: aiTask }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (!res.ok) {
-        setAiError(data?.detail || `AI endpoint returned HTTP ${res.status}`);
+        setAiError(
+          (data && typeof data === 'object' && 'detail' in data ? String(data.detail) : null) ||
+            `AI endpoint returned HTTP ${res.status}`,
+        );
         return;
       }
       setAiOutputText(String(data.output || ''));

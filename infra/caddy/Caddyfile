@@ -3,7 +3,11 @@
 # Set PURNA_API_SITE (for example `api.yourdomain.com`) in infra/.env.prod.
 # Leave PURNA_API_SITE=:8080 only during non-TLS IP/local smoke checks.
 {$PURNA_API_SITE:api.example.com} {
-	encode gzip zstd
+	@not_sse {
+		not path /v1/jobs/*/events
+		not header Accept *text/event-stream*
+	}
+	encode @not_sse gzip zstd
 
 	header {
 		X-Content-Type-Options "nosniff"
@@ -15,7 +19,7 @@
 	}
 
 	request_body {
-		max_size 520MB
+		max_size 520MiB
 	}
 
 	reverse_proxy api:8000 {
@@ -23,3 +27,9 @@
 		flush_interval -1
 	}
 }
+
+# Optional `--profile fullstack` Next.js site block (set PURNA_WEB_SITE if fronting web container via Caddy):
+# {$PURNA_WEB_SITE} {
+# 	encode gzip zstd
+# 	reverse_proxy web:3000
+# }

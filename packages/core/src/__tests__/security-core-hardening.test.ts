@@ -6,7 +6,7 @@ import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../cli';
 import { detectFileType } from '../detection/detect';
-import { runArchiveExtract, runArchiveInspector } from '../domains/archives';
+import { createArchivesEngineApi, runArchiveExtract, runArchiveInspector } from '../domains/archives';
 import { buildTarArchive, parseTarArchive, runGzipZlibCodec } from '../domains/archives/tar-ops';
 import { runPdfRedactSanitize } from '../domains/pdf/pdf-pro';
 import { runSpreadsheetJoinDiff } from '../domains/spreadsheets/analytics-ops';
@@ -135,5 +135,23 @@ describe('Core Security & Engine Hardening', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('rejects TAR path traversal, external DuckDB file functions, and normalizes backslash ZIP paths', async () => {
+    expect(() => validateReadOnlySql("SELECT * FROM read_csv('/etc/passwd')")).toThrow(/Disallowed external/i);
+    expect(() => validateReadOnlySql("SELECT * FROM parquet_scan('secret.parquet')")).toThrow(/Disallowed external/i);
+
+    const traversalTar = buildTarArchive([{ path: '../../etc/cron.d/pwn', data: new TextEncoder().encode('x') }]);
+    expect(() => parseTarArchive(traversalTar)).toThrow(/Unsafe TAR archive entry/i);
+
+    const winZip = zipSync({ 'dir\\nested.txt': new TextEncoder().encode('win-payload') });
+    const archives = createArchivesEngineApi();
+    const res = await archives.runTool({
+      jobId: 'win-zip',
+      toolId: 'archive-extract',
+      inputs: [{ id: '1', name: 'win.zip', mime: 'application/zip', bytes: toArrayBuffer(winZip) }],
+      params: {},
+    });
+    expect(res.outputs[0]?.filename).toBe('nested.txt');
   });
 });

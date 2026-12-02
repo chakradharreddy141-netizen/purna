@@ -109,6 +109,15 @@ export function useToolExecution({
   const localAbortRef = useRef<AbortController | null>(null);
   const remoteJobIdRef = useRef<string | null>(null);
   const remoteJobTokenRef = useRef<string | null>(null);
+  const latestJobIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      latestJobIdRef.current = null;
+      cloudAbortRef.current?.abort();
+      localAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     const syncTelemetry = () => setTelemetry(detectDeviceTelemetry());
@@ -174,6 +183,7 @@ export function useToolExecution({
     }
 
     const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    latestJobIdRef.current = jobId;
     setActiveJobId(jobId);
     setRunning(true);
     setErrorMsg(null);
@@ -199,13 +209,16 @@ export function useToolExecution({
             inputs: workerInputs,
             params,
           },
-          (evt) => setProgress(evt),
+          (evt) => {
+            if (latestJobIdRef.current === jobId) setProgress(evt);
+          },
           (rid, token) => {
             remoteJobIdRef.current = rid;
             remoteJobTokenRef.current = token ?? null;
           },
           controller.signal,
         );
+        if (latestJobIdRef.current !== jobId) return;
         if (result.fallbackNotice) {
           setFallbackNotice(result.fallbackNotice);
         }
@@ -223,15 +236,19 @@ export function useToolExecution({
             inputs: workerInputs,
             params,
           },
-          (evt) => setProgress(evt),
+          (evt) => {
+            if (latestJobIdRef.current === jobId) setProgress(evt);
+          },
           controller.signal,
         );
+        if (latestJobIdRef.current !== jobId) return;
         setOutputs(result.outputs);
         setDurationMs(result.durationMs);
         onCompleted?.(tool.id, tool.name, params);
       }
     } catch (error) {
       if (
+        latestJobIdRef.current !== jobId ||
         isJobCancelledError(error) ||
         cloudAbortRef.current?.signal.aborted ||
         localAbortRef.current?.signal.aborted
@@ -240,18 +257,22 @@ export function useToolExecution({
       }
       setErrorMsg((error as Error).message || 'Processing failed.');
     } finally {
-      cloudAbortRef.current = null;
-      localAbortRef.current = null;
-      remoteJobIdRef.current = null;
-      remoteJobTokenRef.current = null;
-      setRunning(false);
-      setActiveJobId(null);
-      setProgress(null);
+      if (latestJobIdRef.current === jobId) {
+        cloudAbortRef.current = null;
+        localAbortRef.current = null;
+        remoteJobIdRef.current = null;
+        remoteJobTokenRef.current = null;
+        setRunning(false);
+        setActiveJobId(null);
+        setProgress(null);
+      }
     }
   }, [buildWorkerInputs, executionRoute, onCompleted, params, tool.domain, tool.id, tool.inputSlots.min, tool.name]);
 
   const handleCancel = useCallback(async () => {
-    if (!activeJobId) return;
+    const jobToCancel = activeJobId;
+    if (!jobToCancel) return;
+    latestJobIdRef.current = null;
     if (cloudAbortRef.current) {
       cloudAbortRef.current.abort();
       if (remoteJobIdRef.current) {
@@ -259,11 +280,13 @@ export function useToolExecution({
       }
     } else {
       localAbortRef.current?.abort();
-      await cancelLocalToolJob(tool.domain, activeJobId);
+      await cancelLocalToolJob(tool.domain, jobToCancel);
     }
-    setRunning(false);
-    setActiveJobId(null);
-    setProgress(null);
+    if (latestJobIdRef.current === null) {
+      setRunning(false);
+      setActiveJobId(null);
+      setProgress(null);
+    }
   }, [activeJobId, tool.domain]);
 
   const handleSelectiveArchiveExtract = useCallback(

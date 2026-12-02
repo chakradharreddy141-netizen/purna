@@ -10,6 +10,7 @@ import {
 import type { ArchiveEntryInfo, WorkerOutputArtifact } from '../../worker/protocol';
 import {
   boundedGunzip,
+  boundedUnzipSync,
   MAX_BROWSER_ARCHIVE_BYTES,
   MAX_BROWSER_ARCHIVE_ENTRIES,
   parseCompressionLevel,
@@ -228,38 +229,13 @@ export const runArchiveExtract: LocalToolHandler = async (
         ? [[innerName, decompressed]]
         : [];
   } else {
-    let entryCount = 0;
-    let selectedUncompressedBytes = 0;
-    const unpacked = unzipSync(rawBytes, {
-      filter: (file) => {
-        entryCount += 1;
-        if (entryCount > MAX_BROWSER_ARCHIVE_ENTRIES) {
-          throw new Error(
-            `Archive exceeds maximum browser entry limit (${MAX_BROWSER_ARCHIVE_ENTRIES}).`,
-          );
-        }
-        if (file.name.endsWith('/')) return false;
-        if (filter && file.name !== filter && !matchesFilter(file.name, filter)) {
-          return false;
-        }
-        selectedUncompressedBytes += file.originalSize;
-        if (selectedUncompressedBytes > MAX_BROWSER_ARCHIVE_BYTES) {
-          throw new Error(
-            `Archive exceeds maximum browser uncompressed size (${Math.round(MAX_BROWSER_ARCHIVE_BYTES / (1024 * 1024))} MB).`,
-          );
-        }
-        return true;
-      },
-    });
-    let actualTotal = 0;
-    for (const buf of Object.values(unpacked)) {
-      actualTotal += buf.byteLength;
-      if (actualTotal > MAX_BROWSER_ARCHIVE_BYTES) {
-        throw new Error(
-          `Archive exceeds maximum browser uncompressed size (${Math.round(MAX_BROWSER_ARCHIVE_BYTES / (1024 * 1024))} MB).`,
-        );
+    const unpacked = boundedUnzipSync(rawBytes, (file) => {
+      if (file.name.endsWith('/')) return false;
+      if (filter && file.name !== filter && !matchesFilter(file.name, filter)) {
+        return false;
       }
-    }
+      return true;
+    });
     extractedEntries = Object.entries(unpacked).sort(([a], [b]) => a.localeCompare(b));
   }
 
@@ -268,7 +244,7 @@ export const runArchiveExtract: LocalToolHandler = async (
   let index = 0;
 
   for (const [entryPath, data] of extractedEntries) {
-    const rawBase = entryPath.split('/').pop() || `entry-${index}`;
+    const rawBase = entryPath.split(/[\\/]/).pop() || `entry-${index}`;
     const filename = sanitizeZipEntryName(rawBase, usedBasenames);
     const detected = detectFileType(data, filename);
     const isTextLike =

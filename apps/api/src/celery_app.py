@@ -26,6 +26,7 @@ celery_app.conf.update(
     task_routes={
         "purna.docs.*": {"queue": "docs_books_archives"},
         "purna.media.*": {"queue": "media_transcode"},
+        "purna.maintenance.*": {"queue": "docs_books_archives"},
     },
     beat_schedule={
         "sweep-expired-objects-every-5-minutes": {

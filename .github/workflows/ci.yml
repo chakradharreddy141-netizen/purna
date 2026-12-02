@@ -39,7 +39,7 @@ jobs:
         run: npm run test --workspace=@purna/web
 
       - name: Build production web app and standalone bundle
-        run: npm run build --workspace=@purna/web && npm run build:standalone --workspace=@purna/web && npm run build --workspace=@purna/web
+        run: npm run build:standalone --workspace=@purna/web && npm run build --workspace=@purna/web
 
       - name: Run headless Chromium E2E smoke test
         run: |
@@ -47,6 +47,89 @@ jobs:
             sudo apt-get update && sudo apt-get install -y --no-install-recommends chromium-browser
           fi
           npm run test:e2e --workspace=@purna/web
+
+  infra-egress-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify live MinIO + s3-egress-proxy + isolated internal worker egress path
+        run: |
+          set -euo pipefail
+          cleanup() {
+            docker rm -f ci-worker ci-proxy ci-minio >/dev/null 2>&1 || true
+            docker network rm purna_ci_internal purna_ci_egress >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          mkdir -p /tmp/ci-minio-certs
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout /tmp/ci-minio-certs/private.key \
+            -out /tmp/ci-minio-certs/public.crt \
+            -days 1 -subj "/CN=ci-minio" \
+            -addext "subjectAltName=DNS:ci-minio"
+          chmod 644 /tmp/ci-minio-certs/private.key /tmp/ci-minio-certs/public.crt
+
+          docker build -t purna-ci-base -f apps/api/Dockerfile .
+          docker network create --internal purna_ci_internal
+          docker network create purna_ci_egress
+
+          docker run -d --name ci-minio \
+            --network purna_ci_egress \
+            -v /tmp/ci-minio-certs:/root/.minio/certs:ro \
+            -e MINIO_ROOT_USER=purna_ci_ak \
+            -e MINIO_ROOT_PASSWORD=purna_ci_sk_secret \
+            -e MINIO_API_CORS_ALLOW_ORIGIN="https://purna-phi.vercel.app" \
+            minio/minio:RELEASE.2025-02-18T16-25-55Z server /data
+
+          for i in $(seq 1 30); do
+            if docker run --rm --network purna_ci_egress \
+              -v /tmp/ci-minio-certs/public.crt:/tmp/ca.crt:ro \
+              purna-ci-base python -c "import ssl, urllib.request; ctx=ssl.create_default_context(cafile='/tmp/ca.crt'); urllib.request.urlopen('https://ci-minio:9000/minio/health/live', context=ctx, timeout=2)" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          docker run -d --name ci-proxy \
+            --network purna_ci_egress \
+            --user appuser \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges:true \
+            -v "$PWD/infra/egress-proxy:/app/egress-proxy:ro" \
+            -e S3_ENDPOINT="https://ci-minio:9000" \
+            -e ALLOW_INTERNAL_EGRESS="true" \
+            purna-ci-base python /app/egress-proxy/proxy.py
+          docker network connect purna_ci_internal ci-proxy
+          sleep 2
+
+          docker run --rm --name ci-worker \
+            --network purna_ci_internal \
+            --user appuser \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges:true \
+            --tmpfs /tmp:rw,noexec,nosuid,size=128m \
+            -v "$PWD/infra/scripts:/app/scripts:ro" \
+            -v /tmp/ci-minio-certs/public.crt:/tmp/ca.crt:ro \
+            -e HOME=/tmp \
+            -e TMPDIR=/tmp \
+            -e AWS_CA_BUNDLE=/tmp/ca.crt \
+            -e HTTP_PROXY="http://ci-proxy:8888" \
+            -e HTTPS_PROXY="http://ci-proxy:8888" \
+            -e NO_PROXY="localhost,127.0.0.1" \
+            -e PURNA_ENV=production \
+            -e STORAGE_MODE=s3 \
+            -e S3_ENDPOINT="https://ci-minio:9000" \
+            -e S3_BUCKET="purna-ci-ephemeral" \
+            -e S3_ACCESS_KEY_ID="purna_ci_ak" \
+            -e S3_SECRET_ACCESS_KEY="purna_ci_sk_secret" \
+            -e S3_REGION="us-east-1" \
+            -e CORS_ORIGINS="https://purna-phi.vercel.app" \
+            -e SIGNING_SECRET="purna-ci-high-entropy-signing-secret-012345" \
+            purna-ci-base python /app/scripts/ci_egress_smoke.py
+          rm -rf /tmp/ci-minio-certs
 
   api-and-workers:
     runs-on: ubuntu-latest

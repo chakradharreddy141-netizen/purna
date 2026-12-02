@@ -649,3 +649,41 @@ def test_job_store_eviction_redaction_watch_guard_and_async_subscribe(
     assert call_order[:2] == ["subscribe", "lrange"]
     assert "unsubscribe" in call_order and "aclose" in call_order
     assert [e["status"] for e in received] == ["queued", "completed"]
+
+
+def test_jobs_cumulative_size_cap_and_ready_dependency_probe(
+    isolated_gateway: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import apps.api.src.storage as storage_mod
+    from apps.api.src.main import app
+
+    monkeypatch.setenv("MAX_UPLOAD_MB", "1")
+    _reset_gateway_singletons()
+
+    storage = storage_mod.get_storage()
+    assert isinstance(storage, LocalPresignedStorage)
+    chunk = b"A" * (650 * 1024)
+    storage.write_uploaded_bytes("uploads/c1/a.png", chunk, "image/png", "a.png")
+    storage.write_uploaded_bytes("uploads/c2/b.png", chunk, "image/png", "b.png")
+
+    client = TestClient(app)
+    combined_413 = client.post(
+        "/v1/jobs",
+        json={
+            "toolId": "pro-image-raw-psd",
+            "inputs": [
+                {"objectKey": "uploads/c1/a.png", "filename": "a.png", "mime": "image/png"},
+                {"objectKey": "uploads/c2/b.png", "filename": "b.png", "mime": "image/png"},
+            ],
+        },
+    )
+    assert combined_413.status_code == 413
+
+    assert client.get("/v1/ready").status_code == 200
+
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
+    _reset_gateway_singletons()
+    degraded = client.get("/v1/ready")
+    assert degraded.status_code == 503
+    assert degraded.json()["ready"] is False
+    assert degraded.json()["checks"]["redis"] == "error"

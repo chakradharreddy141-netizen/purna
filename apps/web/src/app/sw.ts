@@ -1,6 +1,6 @@
 import { defaultCache } from '@serwist/turbopack/worker';
 import type { PrecacheEntry, RuntimeCaching, SerwistGlobalConfig } from 'serwist';
-import { CacheFirst, ExpirationPlugin, NetworkFirst, Serwist } from 'serwist';
+import { CacheFirst, ExpirationPlugin, NetworkFirst, NetworkOnly, Serwist } from 'serwist';
 
 declare global {
   interface WorkerGlobalScope extends SerwistGlobalConfig {
@@ -54,12 +54,22 @@ const engineRuntimeCaching: RuntimeCaching[] =
         },
       ];
 
+const bypassRoutes: RuntimeCaching[] = [
+  {
+    matcher: ({ sameOrigin, url, request }) =>
+      !sameOrigin ||
+      url.pathname.startsWith('/v1/') ||
+      (request.headers.get('accept') || '').includes('text/event-stream'),
+    handler: new NetworkOnly(),
+  },
+];
+
 const serwist = new Serwist({
   precacheEntries: self.__SW_MANIFEST,
   skipWaiting: true,
   clientsClaim: true,
   navigationPreload: true,
-  runtimeCaching: [...engineRuntimeCaching, ...defaultCache],
+  runtimeCaching: [...bypassRoutes, ...engineRuntimeCaching, ...defaultCache],
   fallbacks: {
     entries: [
       {

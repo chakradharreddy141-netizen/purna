@@ -55,11 +55,14 @@ async def run_document_ai(body: AiDocumentBody, request: Request) -> dict[str, A
     get_ai_rate_limiter().check(client_ip_from_request(request))
 
     ai_worker_url = (os.getenv("AI_WORKER_URL") or "").strip() or None
+    ai_worker_secret = (os.getenv("AI_WORKER_SECRET") or "").strip()
+    worker_headers = {"Authorization": f"Bearer {ai_worker_secret}"} if ai_worker_secret else {}
     if ai_worker_url:
         try:
             async with httpx.AsyncClient(timeout=90.0) as client:
                 res = await client.post(
                     f"{ai_worker_url.rstrip('/')}/ai/v1/document",
+                    headers=worker_headers,
                     json=body.model_dump(),
                 )
         except httpx.HTTPError as exc:

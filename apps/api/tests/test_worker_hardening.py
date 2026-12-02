@@ -982,3 +982,98 @@ def test_configure_bucket_ttl_sets_cors_from_env(monkeypatch: pytest.MonkeyPatch
     assert rule["AllowedOrigins"] == ["https://purna-phi.vercel.app", "https://custom.example.com"]
     assert rule["AllowedMethods"] == ["GET", "PUT", "HEAD"]
     assert rule["ExposeHeaders"] == ["ETag"]
+
+
+def test_janitor_queue_routing_polars_xlsx_ai_auth_and_fail_closed_cors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from botocore.exceptions import ClientError
+
+    # 1. Janitor sweep task routes to an actively consumed worker queue
+    assert celery_app.conf.task_routes["purna.maintenance.*"]["queue"] == "docs_books_archives"
+
+    # 2. Unsupported-codec passworded .7z extraction refuses CLI fallback
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/7z")
+    monkeypatch.setattr(
+        docs_tasks,
+        "safe_extract_7z",
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            py7zr.exceptions.UnsupportedCompressionMethodError(b"", "unsupported")
+        ),
+    )
+    monkeypatch.setattr(
+        docs_tasks,
+        "run_safe_cli",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("CLI must not run for passworded .7z fallback")),
+    )
+    fake_7z = tmp_path / "in_0_locked.7z"
+    fake_7z.write_bytes(b"7z\xbc\xaf\x27\x1c")
+    with pytest.raises(RuntimeError, match="CLI fallback with passwords is disabled"):
+        docs_tasks._handle_archive_pro_7z(
+            [(fake_7z, {"filename": "locked.7z", "mime": "application/x-7z-compressed"})],
+            {"action": "extract", "password": "MustNotLeak7z!"},
+            tmp_path / "out_7z_block",
+            lambda *_a: None,
+        )
+
+    # 3. Polars Pro reads & writes real .xlsx via openpyxl + xlsxwriter
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["city", "score"])
+    ws.append(["Pilani", 99])
+    in_xlsx = tmp_path / "in_0_data.xlsx"
+    wb.save(in_xlsx)
+    out_xlsx_dir = tmp_path / "out_xlsx"
+    out_xlsx_dir.mkdir()
+    xlsx_res = docs_tasks._handle_tabular_polars_pro(
+        [(in_xlsx, {"filename": "data.xlsx", "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"})],
+        {"targetFormat": "xlsx", "dedupeRows": True},
+        out_xlsx_dir,
+        lambda *_a: None,
+    )
+    assert xlsx_res["localPath"].is_file() and xlsx_res["localPath"].stat().st_size > 100
+
+    # 4. AI worker enforces AI_WORKER_SECRET bearer auth, strips openaiBaseUrl, and checks upload magic
+    monkeypatch.setenv("AI_WORKER_SECRET", "top-secret-ai-token-123")
+    ai_client = TestClient(ai_main.app)
+    health_payload = ai_client.get("/health").json()
+    assert "openaiBaseUrl" not in health_payload["configuredProviders"]
+    assert ai_client.post("/ai/v1/document", json={"text": "hi"}).status_code == 401
+    bad_img = ai_client.post(
+        "/ai/v1/ocr",
+        headers={"Authorization": "Bearer top-secret-ai-token-123"},
+        files={"file": ("bad.png", b"MZ\x90\x00" + b"\x00" * 64, "image/png")},
+    )
+    assert bad_img.status_code == 400
+
+    # 5. Supabase workflows.sql requires non-null auth.uid() = user_id
+    wf_sql = (_REPO_ROOT / "infra" / "supabase" / "workflows.sql").read_text(encoding="utf-8")
+    assert "user_id is null" not in wf_sql.lower()
+    assert "auth.uid() = user_id" in wf_sql
+
+    # 6. configure_bucket_ttl fails loudly on non-MinIO put_bucket_cors ClientError
+    ttl_path = _REPO_ROOT / "infra" / "scripts" / "configure_bucket_ttl.py"
+    spec = importlib.util.spec_from_file_location("configure_bucket_ttl_fail", ttl_path)
+    assert spec is not None and spec.loader is not None
+    ttl_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ttl_mod)
+
+    class FailingCorsS3:
+        def head_bucket(self, **_kw):
+            return {}
+
+        def put_bucket_lifecycle_configuration(self, **_kw):
+            return {}
+
+        def put_bucket_cors(self, **_kw):
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "Forbidden"}}, "PutBucketCors")
+
+    monkeypatch.setenv("S3_ENDPOINT", "https://acct.r2.cloudflarestorage.com")
+    monkeypatch.setenv("S3_ACCESS_KEY_ID", "test-key")
+    monkeypatch.setenv("S3_SECRET_ACCESS_KEY", "test-secret")
+    monkeypatch.setenv("CORS_ORIGINS", "https://purna-phi.vercel.app")
+    monkeypatch.setattr(ttl_mod.boto3, "client", lambda *_a, **_kw: FailingCorsS3())
+    with pytest.raises(ClientError):
+        ttl_mod.configure_bucket()

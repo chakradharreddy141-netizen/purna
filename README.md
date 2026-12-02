@@ -12,7 +12,7 @@ Purna replaces single-purpose upload-first file utilities with one unified works
 flowchart LR
     Input["File Drop or Paste (OmniBox / Share Sheet)"] --> Detect["Magic-Byte Detector + ConversionGraph (Dijkstra)"]
     Detect -->|"Local WASM / Web Worker Route"| Browser["Isolated Browser Workers (COOP/COEP + OPFS + IndexedDB)"]
-    Detect -->|"Heavy Native Route (Hybrid)"| API["FastAPI Gateway (/v1/files/presign, /v1/jobs, SSE)"]
+    Detect -->|"Heavy Native Route (Hybrid)"| API["FastAPI Gateway (/v1/uploads/presign, /v1/jobs, SSE)"]
     API -->|"Direct Presigned PUT"| Storage["Cloudflare R2 / MinIO (60-Min TTL Janitor)"]
     API -->|"Celery / Redis"| Workers["Isolated Worker Pools (docs_books_archives / media_transcode)"]
     Browser --> Chain["ChainingBar + Saved JSON Recipes (/workflows)"]
@@ -70,7 +70,7 @@ Measured locally on Node `v25.8.2` (`win32` `x64`) using `npm run bench --worksp
 | :--- | :--- |
 | `packages/core` | `90`-tool registry with `Core`/`Beta` tiers, magic-byte signatures, Dijkstra `ConversionGraph`, parameter serialization, Zod workflow schemas, headless Node CLI (`dist/cli.mjs`), and benchmarks (`dist/bench.mjs`) |
 | `apps/web` | Next.js App Router workbench, lazy esbuild Web Workers, `/workflows` visual builder and batch runner, Serwist PWA with network-first workers, standalone Docker & Vercel configs |
-| `apps/api` | FastAPI compute gateway (`/v1/health`, `/v1/files/presign`, `/v1/jobs`, SSE status streams, `/v1/ai/status`, `/v1/ai/document`), fail-closed `SIGNING_SECRET` validation, structured JSON request/job logs, rate limiter, HMAC disk fallback |
+| `apps/api` | FastAPI compute gateway (`/v1/health`, `/v1/uploads/presign`, `/v1/jobs`, SSE status streams, `/v1/ai/status`, `/v1/ai/document`), fail-closed `SIGNING_SECRET` validation, structured JSON request/job logs, rate limiter, HMAC disk fallback |
 | `workers/docs-books-archives` | Memory-capped Celery worker (`2g` limit) bundling LibreOffice Writer/Calc/Impress, Pandoc, Calibre, Poppler, `qpdf`, Ghostscript, `p7zip-full`, PyMuPDF, and `safe_extract_zip` bomb/traversal protection |
 | `workers/media-transcode` | Memory-capped Celery worker (`4g` limit) bundling native `ffmpeg`, ImageMagick locked down via `policy.xml`, `libvips`, and `libheif` |
 | `workers/ai` | Opt-in GPU AI microservice (`/ai/v1/whisper`, `/ai/v1/ocr`, `/ai/v1/document`) supporting `faster-whisper`, `paddleocr`, Gemini, and OpenAI-compatible endpoints |

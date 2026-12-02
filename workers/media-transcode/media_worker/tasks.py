@@ -359,6 +359,8 @@ def _handle_video_trim(
     target = src_ext if out_param == "same" else ("webm" if out_param == "webm" else "mp4")
     start = _parse_finite_float(params.get("startSec", 0), 0.0, min_val=0.0, max_val=86400.0, name="startSec")
     end = _parse_finite_float(params.get("endSec", 0), 0.0, min_val=0.0, max_val=86400.0, name="endSec")
+    if end > 0 and end <= start:
+        raise ValueError("endSec must be greater than startSec.")
     probe_in = _probe_media(in_path)
     out_name = f"{_stem_safe(in_path)}-trimmed.{target}"
     out_path = out_dir / out_name
@@ -371,6 +373,8 @@ def _handle_video_trim(
     args.extend(["-i", str(in_path), "-map", "0:v:0", "-map", "0:a?"])
     if params.get("trimMode") == "copy" and out_param == "same":
         args.extend(["-c", "copy", "-avoid_negative_ts", "make_zero"])
+    elif target == "webm":
+        args.extend(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libvpx", "-b:v", "0", "-crf", "26", "-deadline", "realtime", "-cpu-used", "4", "-c:a", "libopus", "-b:a", "96k"])
     else:
         args.extend(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart"])
     args.append(str(out_path))
@@ -690,35 +694,63 @@ def _handle_video_subtitles(
         raise ValueError("Subtitle muxing requires both a video file and a subtitle (.srt / .vtt / .ass) file.")
     sub_path, _ = inputs[1]
     out_mp4 = out_dir / f"{base}-subtitled.mp4"
-    args = [
-        "-i",
-        str(vid_path),
-        "-i",
-        str(sub_path),
-        "-map",
-        "0:v:0",
-        "-map",
-        "0:a?",
-        "-map",
-        "1:0",
-        "-vf",
-        "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "22",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-c:s",
-        "mov_text",
-        "-movflags",
-        "+faststart",
-        str(out_mp4),
-    ]
+    if action == "burn":
+        sub_ext = sub_path.suffix.lower() if sub_path.suffix.lower() in (".srt", ".vtt", ".ass", ".ssa") else ".srt"
+        safe_sub = out_dir.parent / f"burn_sub{sub_ext}"
+        shutil.copyfile(sub_path, safe_sub)
+        args = [
+            "-i",
+            str(vid_path),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
+            "-vf",
+            f"subtitles=burn_sub{sub_ext},scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "22",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-movflags",
+            "+faststart",
+            str(out_mp4),
+        ]
+    else:
+        args = [
+            "-i",
+            str(vid_path),
+            "-i",
+            str(sub_path),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
+            "-map",
+            "1:0",
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "22",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-c:s",
+            "mov_text",
+            "-movflags",
+            "+faststart",
+            str(out_mp4),
+        ]
     _run_ffmpeg_streaming(job_id, args, out_dir.parent, probe_in.get("durationSec"), progress)
     return {
         "localPath": out_mp4,

@@ -18,6 +18,7 @@ services:
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:-purna_minio_dev}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:-purna_minio_secret_dev}
+      MINIO_API_CORS_ALLOW_ORIGIN: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:3456}
     command: ["server", "/data", "--console-address", ":9001"]
     volumes:
       - minio_data:/data
@@ -71,6 +72,7 @@ services:
       S3_REGION: ${S3_REGION:-us-east-1}
       SIGNING_SECRET: ${SIGNING_SECRET:-purna-dev-local-compose-secret-32chars}
       OBJECT_TTL_SEC: ${OBJECT_TTL_SEC:-3600}
+      AI_WORKER_SECRET: ${AI_WORKER_SECRET:-}
 
   worker-docs:
     build:
@@ -90,6 +92,7 @@ services:
       CELERY_RESULT_BACKEND: redis://redis:6379/1
       REDIS_URL: redis://redis:6379/2
       S3_ENDPOINT: http://minio:9000
+      S3_PUBLIC_ENDPOINT: http://localhost:9000
       S3_BUCKET: ${S3_BUCKET:-purna-ephemeral}
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-purna_minio_dev}
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-purna_minio_secret_dev}
@@ -118,6 +121,7 @@ services:
       CELERY_RESULT_BACKEND: redis://redis:6379/1
       REDIS_URL: redis://redis:6379/2
       S3_ENDPOINT: http://minio:9000
+      S3_PUBLIC_ENDPOINT: http://localhost:9000
       S3_BUCKET: ${S3_BUCKET:-purna-ephemeral}
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-purna_minio_dev}
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-purna_minio_secret_dev}
@@ -145,6 +149,7 @@ services:
       CELERY_RESULT_BACKEND: redis://redis:6379/1
       REDIS_URL: redis://redis:6379/2
       S3_ENDPOINT: http://minio:9000
+      S3_PUBLIC_ENDPOINT: http://localhost:9000
       S3_BUCKET: ${S3_BUCKET:-purna-ephemeral}
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-purna_minio_dev}
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-purna_minio_secret_dev}
@@ -159,8 +164,9 @@ services:
       context: ..
       dockerfile: workers/ai/Dockerfile
     ports:
-      - "8010:8010"
+      - "127.0.0.1:8010:8010"
     environment:
+      AI_WORKER_SECRET: ${AI_WORKER_SECRET:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}

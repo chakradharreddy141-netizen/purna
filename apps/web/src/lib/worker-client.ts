@@ -176,6 +176,12 @@ async function ensureDomainWorker(
 }
 
 export function resetDomainWorker(domain: ToolDomain): void {
+  for (const [activeId, job] of activeJobs.entries()) {
+    if (job.domain === domain) {
+      activeJobs.delete(activeId);
+      job.reject(new JobCancelledError());
+    }
+  }
   const existing = workerPool.get(domain);
   if (!existing) return;
   workerPool.delete(domain);
@@ -242,6 +248,13 @@ export async function runLocalToolJob(
     activeJobs.delete(request.jobId);
     cancelledJobIds.delete(request.jobId);
     signal?.removeEventListener('abort', onAbort);
+    if (progressCb && typeof (progressCb as unknown as { [releaseProxy]?: () => void })[releaseProxy] === 'function') {
+      try {
+        (progressCb as unknown as { [releaseProxy]: () => void })[releaseProxy]();
+      } catch {
+        // Ignore release errors on terminated workers
+      }
+    }
   }
 }
 

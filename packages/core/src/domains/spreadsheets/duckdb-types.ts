@@ -24,6 +24,8 @@ const ARROW_BIGNUM_SYM = Symbol.for('isArrowBigNum');
 const FORMULA_TRIGGER_RE = /^[=+\-@\t\r]/;
 const FORBIDDEN_SQL_KEYWORD_RE =
   /\b(ATTACH|DETACH|COPY|CREATE|DROP|INSERT|UPDATE|DELETE|MERGE|UPSERT|ALTER|PRAGMA|EXPORT|IMPORT|CALL|LOAD|INSTALL|FORCE|SET|RESET|USE|BEGIN|COMMIT|ROLLBACK|TRANSACTION|VACUUM|CHECKPOINT)\b/i;
+const FORBIDDEN_SQL_FUNCTION_RE =
+  /\b(?:read_csv|read_csv_auto|read_parquet|read_json|read_json_auto|read_ndjson|read_ndjson_auto|read_text|read_blob|parquet_scan|parquet_metadata|parquet_schema|iceberg_scan|delta_scan|sqlite_scan|postgres_scan|mysql_scan|glob|http_get|getenv)\s*\(/i;
 
 export function sanitizeFormulaCell(val: string): string;
 export function sanitizeFormulaCell(val: CellPrimitive): CellPrimitive;
@@ -156,6 +158,12 @@ export function validateReadOnlySql(rawSql: string, options?: DuckDbQueryOptions
   if (forbidden) {
     throw new Error(
       `Disallowed SQL keyword "${forbidden[1]!.toUpperCase()}": only read-only SELECT or WITH queries are permitted.`,
+    );
+  }
+  const forbiddenFn = FORBIDDEN_SQL_FUNCTION_RE.exec(scanStripped);
+  if (forbiddenFn) {
+    throw new Error(
+      `Disallowed external/filesystem table function "${forbiddenFn[0].replace(/\($/, '')}": query only the loaded "input" view.`,
     );
   }
 

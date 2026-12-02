@@ -8,6 +8,8 @@ Provides:
 
 from __future__ import annotations
 
+import asyncio
+import hmac
 import os
 import re
 import tempfile
@@ -16,8 +18,10 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from pydantic import BaseModel, Field
+
+from workers.shared.sandbox import validate_magic_mime
 
 app = FastAPI(title="Purna Optional GPU AI Worker", version="0.5.0")
 
@@ -29,6 +33,31 @@ _WHISPER_LOCK = threading.Lock()
 _WHISPER_MODELS: dict[tuple[str, str], Any] = {}
 _PADDLE_LOCK = threading.Lock()
 _PADDLE_INSTANCES: dict[str, Any] = {}
+
+
+def _verify_worker_auth(authorization: str | None = Header(default=None)) -> None:
+    expected = (os.getenv("AI_WORKER_SECRET") or "").strip()
+    if not expected:
+        if os.getenv("PURNA_ENV", "").strip().lower() == "production":
+            raise HTTPException(
+                status_code=503,
+                detail="AI_WORKER_SECRET must be configured in production.",
+            )
+        return
+    token = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+    if not token or not hmac.compare_digest(token, expected):
+        raise HTTPException(status_code=401, detail="Unauthorized AI worker request.")
+
+
+def _validate_upload_magic(dest: Path, filename: str, allowed_mimes: list[str]) -> None:
+    with dest.open("rb") as fh:
+        head = fh.read(8192)
+    try:
+        validate_magic_mime(head, filename, allowed_mimes)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _sanitize_upload_filename(raw_name: str | None, fallback: str = "upload.bin") -> str:
@@ -136,13 +165,33 @@ def ai_health() -> dict[str, object]:
         },
         "configuredProviders": {
             "openaiCompatible": openai_configured,
-            "openaiBaseUrl": openai_base,
             "gemini": has_gemini,
         },
     }
 
 
-@app.post("/ai/v1/whisper")
+def _run_whisper_sync(
+    audio_path: Path, model_size: str, device: str, language: str
+) -> tuple[list[Any], str]:
+    model = _get_whisper_model(model_size, device)
+    segments, info = model.transcribe(
+        str(audio_path),
+        language=None if language in ("auto", "") else language,
+    )
+    return list(segments), str(getattr(info, "language", language) or language)
+
+
+def _run_paddle_ocr_sync(img_path: Path, language: str) -> list[str]:
+    ocr = _get_paddle_ocr(language)
+    res = ocr.ocr(str(img_path), cls=True)
+    lines: list[str] = []
+    for page in res or []:
+        for det in page or []:
+            lines.append(str(det[1][0]))
+    return lines
+
+
+@app.post("/ai/v1/whisper", dependencies=[Depends(_verify_worker_auth)])
 async def transcribe_whisper(
     file: UploadFile = File(...),
     outputFormat: str = Form("srt"),
@@ -153,17 +202,15 @@ async def transcribe_whisper(
     with tempfile.TemporaryDirectory(prefix="purna_whisper_") as tmpdir:
         tmp_path = _safe_upload_path(Path(tmpdir), file.filename, fallback="audio.bin")
         await _stream_upload_to_path(file, tmp_path)
+        _validate_upload_magic(tmp_path, tmp_path.name, ["audio/*", "video/*", "application/octet-stream"])
 
-        # Option 1: Local GPU faster-whisper
+        # Option 1: Local GPU faster-whisper (offloaded from event loop)
         try:
             model_size = os.getenv("WHISPER_MODEL", "base")
             device = os.getenv("WHISPER_DEVICE", "auto")
-            model = _get_whisper_model(model_size, device)
-            segments, info = model.transcribe(
-                str(tmp_path),
-                language=None if language in ("auto", "") else language,
+            seg_list, detected_lang = await asyncio.to_thread(
+                _run_whisper_sync, tmp_path, model_size, device, language
             )
-            seg_list = list(segments)
 
             if fmt == "txt":
                 text = "\n".join(seg.text.strip() for seg in seg_list).strip()
@@ -179,7 +226,7 @@ async def transcribe_whisper(
 
             return {
                 "format": fmt,
-                "language": getattr(info, "language", language),
+                "language": detected_lang,
                 "text": text,
                 "engine": "faster-whisper",
             }
@@ -211,7 +258,7 @@ async def transcribe_whisper(
     )
 
 
-@app.post("/ai/v1/ocr")
+@app.post("/ai/v1/ocr", dependencies=[Depends(_verify_worker_auth)])
 async def extract_paddle_ocr(
     file: UploadFile = File(...),
     language: str = Form("en"),
@@ -219,13 +266,9 @@ async def extract_paddle_ocr(
     with tempfile.TemporaryDirectory(prefix="purna_paddle_") as tmpdir:
         img_path = _safe_upload_path(Path(tmpdir), file.filename, fallback="scan.png")
         await _stream_upload_to_path(file, img_path)
+        _validate_upload_magic(img_path, img_path.name, ["image/*", "application/pdf"])
         try:
-            ocr = _get_paddle_ocr(language)
-            res = ocr.ocr(str(img_path), cls=True)
-            lines: list[str] = []
-            for page in res or []:
-                for det in page or []:
-                    lines.append(str(det[1][0]))
+            lines = await asyncio.to_thread(_run_paddle_ocr_sync, img_path, language)
             return {"text": "\n".join(lines), "lineCount": len(lines), "engine": "paddleocr"}
         except ImportError:
             raise HTTPException(
@@ -327,6 +370,6 @@ async def run_provider_agnostic_llm(req: DocumentAiRequest) -> dict[str, Any]:
     )
 
 
-@app.post("/ai/v1/document")
+@app.post("/ai/v1/document", dependencies=[Depends(_verify_worker_auth)])
 async def process_document_ai(req: DocumentAiRequest) -> dict[str, Any]:
     return await run_provider_agnostic_llm(req)

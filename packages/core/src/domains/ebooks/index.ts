@@ -1,7 +1,8 @@
-import { unzipSync, zipSync } from 'fflate';
+import { zipSync } from 'fflate';
 import { PDFDocument } from 'pdf-lib';
 import { marked } from 'marked';
 import { buildZipOutputArtifact, escapeXml } from '../../tools/binary-helpers';
+import { boundedUnzipSync } from '../archives/tar-ops';
 import type { ScratchStorage } from '../../storage/opfs';
 import {
   createDomainEngineApi,
@@ -42,7 +43,7 @@ export const runEpubInspectorExtract: LocalToolHandler = async (jobId, inputs, r
   if (!input) throw new Error('EPUB Inspector & Extractor requires an .epub file.');
 
   onProgress?.({ jobId, stage: 'reading', percent: 25, message: 'Unpacking EPUB OCF container' });
-  const archive = unzipSync(getInputBytes(input));
+  const archive = boundedUnzipSync(getInputBytes(input));
   const containerRaw = archive['META-INF/container.xml'];
   if (!containerRaw) throw new Error('Missing META-INF/container.xml in EPUB archive.');
 
@@ -284,7 +285,7 @@ export const runCbzComicToolkit: LocalToolHandler = async (jobId, inputs, rawPar
 
   const input = inputs[0];
   if (!input) throw new Error('CBZ Toolkit requires a .cbz or .zip comic archive.');
-  const archive = unzipSync(getInputBytes(input));
+  const archive = boundedUnzipSync(getInputBytes(input));
   const imageNames = Object.keys(archive)
     .filter((k) => /\.(png|jpe?g|webp)$/i.test(k) && !k.startsWith('__MACOSX/'))
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));

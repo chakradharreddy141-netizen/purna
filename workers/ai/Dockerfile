@@ -17,6 +17,7 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt && rm -f /tmp/requiremen
 # Note: Install faster-whisper and paddleocr in GPU image builds when deploying AI endpoints:
 # RUN pip install --no-cache-dir faster-whisper paddlepaddle paddleocr
 
+COPY workers/shared /app/workers/shared
 COPY workers/ai /app/workers/ai
 
 RUN groupadd --gid 10001 worker && \

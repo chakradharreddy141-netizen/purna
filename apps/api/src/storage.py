@@ -390,19 +390,20 @@ class S3ObjectStorage:
     def sweep_expired_objects(self, ttl_sec: int | None = None) -> int:
         cutoff = time.time() - (ttl_sec if ttl_sec is not None else self.settings.object_ttl_sec)
         paginator = self.internal_client.get_paginator("list_objects_v2")
-        expired: list[dict[str, str]] = []
+        removed = 0
         for page in paginator.paginate(Bucket=self.settings.s3_bucket):
+            expired: list[dict[str, str]] = []
             for obj in page.get("Contents", []):
                 last_mod = obj["LastModified"].timestamp()
                 if last_mod <= cutoff:
                     expired.append({"Key": obj["Key"]})
-        if not expired:
-            return 0
-        removed = 0
-        for i in range(0, len(expired), 1000):
-            batch = expired[i : i + 1000]
-            self.internal_client.delete_objects(Bucket=self.settings.s3_bucket, Delete={"Objects": batch})
-            removed += len(batch)
+            for i in range(0, len(expired), 1000):
+                batch = expired[i : i + 1000]
+                res = self.internal_client.delete_objects(
+                    Bucket=self.settings.s3_bucket, Delete={"Objects": batch}
+                )
+                failed = len(res.get("Errors", [])) if isinstance(res, dict) else 0
+                removed += max(0, len(batch) - failed)
         return removed
 
 

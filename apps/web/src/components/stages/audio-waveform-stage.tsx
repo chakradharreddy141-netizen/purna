@@ -85,6 +85,7 @@ export function AudioWaveformStage({
       }
       if (playbackCtxRef.current) {
         void playbackCtxRef.current.close().catch(() => {});
+        playbackCtxRef.current = null;
       }
     };
   }, [audioBytes]);

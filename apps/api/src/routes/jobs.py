@@ -88,6 +88,7 @@ def create_job(body: CreateJobRequest, request: Request) -> dict[str, object]:
 
     storage = get_storage()
     max_bytes = settings.max_upload_mb * 1024 * 1024
+    total_input_bytes = 0
     serialized_inputs: list[dict[str, str]] = []
     for ref in body.inputs:
         _validate_upload_object_key(ref.objectKey)
@@ -106,6 +107,12 @@ def create_job(body: CreateJobRequest, request: Request) -> dict[str, object]:
             raise HTTPException(
                 status_code=413,
                 detail=f'Input object "{ref.objectKey}" exceeds {settings.max_upload_mb} MB limit.',
+            )
+        total_input_bytes += obj_size
+        if total_input_bytes > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f'Combined job inputs exceed {settings.max_upload_mb} MB total limit.',
             )
         serialized_inputs.append(
             {"objectKey": ref.objectKey, "filename": ref.filename, "mime": ref.mime}

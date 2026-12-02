@@ -66,7 +66,15 @@ fn validate_ffmpeg_args(extra_args: &[String]) -> Result<(), String> {
             }
             if flag == "-vf" || flag == "-af" {
                 let lower = token.to_ascii_lowercase();
-                if lower.contains("movie=") || lower.contains("://") {
+                if lower.contains("movie=")
+                    || lower.contains("amovie=")
+                    || lower.contains("textfile=")
+                    || lower.contains("subtitles=")
+                    || lower.contains("ass=")
+                    || lower.contains("lut3d=")
+                    || lower.contains("sendcmd=")
+                    || lower.contains("://")
+                {
                     return Err("Disallowed external filter source in ffmpeg filter expression.".to_string());
                 }
             }
@@ -86,6 +94,14 @@ fn validate_ffmpeg_args(extra_args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_safe_path_token(raw: &str, label: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') || trimmed.starts_with('@') {
+        return Err(format!("Invalid {label}: empty or flag prefix rejected."));
+    }
+    Ok(trimmed.to_string())
+}
+
 #[tauri::command]
 fn run_native_ffmpeg(
     input_path: String,
@@ -93,9 +109,7 @@ fn run_native_ffmpeg(
     extra_args: Vec<String>,
 ) -> Result<String, String> {
     let input = validate_existing_file(&input_path)?;
-    if output_path.trim().is_empty() {
-        return Err("Output path is required.".to_string());
-    }
+    let safe_out = validate_safe_path_token(&output_path, "output path")?;
     validate_ffmpeg_args(&extra_args)?;
 
     let mut cmd = Command::new("ffmpeg");
@@ -106,7 +120,7 @@ fn run_native_ffmpeg(
     for arg in &extra_args {
         cmd.arg(arg);
     }
-    cmd.arg(&output_path);
+    cmd.arg("--").arg(&safe_out);
 
     let output = cmd
         .output()
@@ -115,21 +129,50 @@ fn run_native_ffmpeg(
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("ffmpeg exited with error: {stderr}"));
     }
-    Ok(output_path)
+    Ok(safe_out)
 }
 
 #[tauri::command]
 fn run_native_7z(archive_path: String, output_dir: String) -> Result<String, String> {
     let archive = validate_existing_file(&archive_path)?;
-    if output_dir.trim().is_empty() {
-        return Err("Output directory is required.".to_string());
+    let safe_out_dir = validate_safe_path_token(&output_dir, "output directory")?;
+
+    let list_out = Command::new("7z")
+        .args(["l", "-slt", "-p-", "--"])
+        .arg(&archive)
+        .output()
+        .map_err(|err| format!("Failed to inspect 7z archive: {err}"))?;
+    if !list_out.status.success() {
+        let stderr = String::from_utf8_lossy(&list_out.stderr);
+        return Err(format!("7z listing failed: {stderr}"));
     }
-    fs::create_dir_all(&output_dir)
+    let listing = String::from_utf8_lossy(&list_out.stdout);
+    let mut entry_count: usize = 0;
+    for line in listing.lines() {
+        let trimmed = line.trim();
+        if let Some(rel) = trimmed.strip_prefix("Path = ") {
+            entry_count += 1;
+            if entry_count > 2000 {
+                return Err("Archive exceeds safe entry limit (2000).".to_string());
+            }
+            if rel.starts_with('/')
+                || rel.starts_with('\\')
+                || rel.contains(':')
+                || rel.split(['/', '\\']).any(|seg| seg == "..")
+            {
+                return Err(format!("Unsafe archive entry path rejected: {rel}"));
+            }
+        } else if trimmed.starts_with("Symbolic Link = ") || trimmed.starts_with("Hard Link = ") {
+            return Err("Symbolic or hard links inside archives are not permitted.".to_string());
+        }
+    }
+
+    fs::create_dir_all(&safe_out_dir)
         .map_err(|err| format!("Unable to create extraction directory: {err}"))?;
 
-    let out_flag = format!("-o{output_dir}");
+    let out_flag = format!("-o{safe_out_dir}");
     let output = Command::new("7z")
-        .args(["x", "-y", &out_flag])
+        .args(["x", "-y", "-p-", &out_flag, "--"])
         .arg(&archive)
         .output()
         .map_err(|err| format!("Failed to invoke 7z: {err}"))?;
@@ -138,7 +181,7 @@ fn run_native_7z(archive_path: String, output_dir: String) -> Result<String, Str
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("7z extraction failed: {stderr}"));
     }
-    Ok(output_dir)
+    Ok(safe_out_dir)
 }
 
 #[tauri::command]

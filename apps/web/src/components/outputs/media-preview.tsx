@@ -2,7 +2,7 @@
 
 import type { MediaPreviewData } from '@purna/core';
 import { AudioLines, Film } from 'lucide-react';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useState } from 'react';
 import { formatBytes } from '@/lib/worker-client';
 
 export function MediaPreview({
@@ -14,16 +14,27 @@ export function MediaPreview({
   outputBytes?: ArrayBuffer;
   outputMime: string;
 }) {
-  const mediaUrl = useMemo(() => {
-    if (!outputBytes) return null;
-    return URL.createObjectURL(new Blob([new Uint8Array(outputBytes)], { type: outputMime }));
-  }, [outputBytes, outputMime]);
+  const [mediaUrl, setMediaUrl] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    if (!outputBytes) {
+      queueMicrotask(() => {
+        if (!cancelled) setMediaUrl(null);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    const created = URL.createObjectURL(new Blob([new Uint8Array(outputBytes)], { type: outputMime }));
+    queueMicrotask(() => {
+      if (!cancelled) setMediaUrl(created);
+    });
     return () => {
-      if (mediaUrl) URL.revokeObjectURL(mediaUrl);
+      cancelled = true;
+      URL.revokeObjectURL(created);
     };
-  }, [mediaUrl]);
+  }, [outputBytes, outputMime]);
 
   return (
     <div

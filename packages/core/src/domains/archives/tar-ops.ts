@@ -1,4 +1,16 @@
-import { Gunzip, Unzlib, gunzipSync, gzipSync, unzipSync, zipSync, zlibSync, type UnzipFileInfo, type Unzipped } from 'fflate';
+import {
+  Gunzip,
+  Unzip,
+  UnzipInflate,
+  UnzipPassThrough,
+  Unzlib,
+  gunzipSync,
+  gzipSync,
+  zipSync,
+  zlibSync,
+  type UnzipFile,
+  type Unzipped,
+} from 'fflate';
 import { detectFileType } from '../../detection/detect';
 import { buildZipOutputArtifact, toWinAnsiSafe } from '../../tools/binary-helpers';
 import {
@@ -27,8 +39,8 @@ export function parseCompressionLevel(raw: unknown): 0 | 1 | 2 | 3 | 4 | 5 | 6 |
   return clamped as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 }
 
-function concatChunks(chunks: Uint8Array[], totalBytes: number): Uint8Array {
-  const out = new Uint8Array(totalBytes);
+function concatChunks(chunks: Uint8Array[], totalBytes: number): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(new ArrayBuffer(totalBytes));
   let offset = 0;
   for (const chunk of chunks) {
     out.set(chunk, offset);
@@ -91,38 +103,73 @@ export function boundedUnzlib(bytes: Uint8Array, maxBytes = MAX_BROWSER_ARCHIVE_
 
 export function boundedUnzipSync(
   rawBytes: Uint8Array,
-  userFilter?: (file: UnzipFileInfo) => boolean,
+  userFilter?: (file: Pick<UnzipFile, 'name' | 'size' | 'originalSize'>) => boolean,
 ): Unzipped {
+  const unpacked: Unzipped = {};
   let entryCount = 0;
-  let selectedBytes = 0;
-  const unpacked = unzipSync(rawBytes, {
-    filter: (file) => {
-      entryCount += 1;
-      if (entryCount > MAX_BROWSER_ARCHIVE_ENTRIES) {
-        throw new Error(`Archive exceeds maximum browser entry limit (${MAX_BROWSER_ARCHIVE_ENTRIES}).`);
-      }
-      if (userFilter && !userFilter(file)) {
-        return false;
-      }
-      selectedBytes += file.originalSize;
-      if (selectedBytes > MAX_BROWSER_ARCHIVE_BYTES) {
-        throw new Error(
+  let declaredBytes = 0;
+  let streamedBytes = 0;
+  let streamErr: Error | null = null;
+
+  const unzip = new Unzip();
+  unzip.register(UnzipInflate);
+  unzip.register(UnzipPassThrough);
+
+  unzip.onfile = (file) => {
+    if (streamErr) return;
+    entryCount += 1;
+    if (entryCount > MAX_BROWSER_ARCHIVE_ENTRIES) {
+      streamErr = new Error(`Archive exceeds maximum browser entry limit (${MAX_BROWSER_ARCHIVE_ENTRIES}).`);
+      file.terminate();
+      return;
+    }
+    if (userFilter && !userFilter(file)) {
+      return;
+    }
+    if (file.originalSize !== undefined) {
+      declaredBytes += file.originalSize;
+      if (declaredBytes > MAX_BROWSER_ARCHIVE_BYTES) {
+        streamErr = new Error(
           `Archive exceeds maximum browser uncompressed size (${Math.round(MAX_BROWSER_ARCHIVE_BYTES / (1024 * 1024))} MB).`,
         );
+        file.terminate();
+        return;
       }
-      return true;
-    },
-  });
-
-  let actualBytes = 0;
-  for (const buf of Object.values(unpacked)) {
-    actualBytes += buf.byteLength;
-    if (actualBytes > MAX_BROWSER_ARCHIVE_BYTES) {
-      throw new Error(
-        `Archive exceeds maximum browser uncompressed size (${Math.round(MAX_BROWSER_ARCHIVE_BYTES / (1024 * 1024))} MB).`,
-      );
     }
+    const chunks: Uint8Array[] = [];
+    let fileBytes = 0;
+    file.ondata = (err, chunk, final) => {
+      if (streamErr) return;
+      if (err) {
+        streamErr = err instanceof Error ? err : new Error(String(err));
+        file.terminate();
+        return;
+      }
+      if (chunk && chunk.byteLength > 0) {
+        streamedBytes += chunk.byteLength;
+        fileBytes += chunk.byteLength;
+        if (streamedBytes > MAX_BROWSER_ARCHIVE_BYTES) {
+          streamErr = new Error(
+            `Archive exceeds maximum browser uncompressed size (${Math.round(MAX_BROWSER_ARCHIVE_BYTES / (1024 * 1024))} MB).`,
+          );
+          file.terminate();
+          return;
+        }
+        chunks.push(chunk);
+      }
+      if (final) {
+        unpacked[file.name] = concatChunks(chunks, fileBytes);
+      }
+    };
+    file.start();
+  };
+
+  for (let off = 0; off < rawBytes.byteLength; off += STREAM_CHUNK_BYTES) {
+    const end = Math.min(rawBytes.byteLength, off + STREAM_CHUNK_BYTES);
+    unzip.push(rawBytes.subarray(off, end), end === rawBytes.byteLength);
+    if (streamErr) throw streamErr;
   }
+  if (streamErr) throw streamErr;
   return unpacked;
 }
 
@@ -222,23 +269,31 @@ export function parseTarArchive(bytes: Uint8Array): Map<string, Uint8Array> {
     const typeFlag = header[156];
     offset += 512;
 
-    if (Number.isFinite(size) && size >= 0 && offset + size <= bytes.length) {
-      if ((typeFlag === 0 || typeFlag === 0x30) && fullPath) {
-        if (entries.size >= MAX_BROWSER_ARCHIVE_ENTRIES) {
-          throw new Error(`Archive exceeds maximum browser entry limit (${MAX_BROWSER_ARCHIVE_ENTRIES}).`);
-        }
-        totalUncompressed += size;
-        if (totalUncompressed > MAX_BROWSER_ARCHIVE_BYTES) {
-          throw new Error(
-            `Archive exceeds maximum browser uncompressed size (${Math.round(MAX_BROWSER_ARCHIVE_BYTES / (1024 * 1024))} MB).`,
-          );
-        }
-        entries.set(fullPath, bytes.slice(offset, offset + size));
-      }
-      offset += Math.ceil(size / 512) * 512;
-    } else {
-      break;
+    if (!Number.isFinite(size) || size < 0 || offset + size > bytes.length) {
+      throw new Error('Corrupt or truncated TAR archive.');
     }
+    if ((typeFlag === 0 || typeFlag === 0x30) && fullPath) {
+      const normalized = fullPath.replace(/\\/g, '/').replace(/^\.\//, '');
+      const segs = normalized.split('/');
+      if (
+        normalized.startsWith('/') ||
+        (segs[0] && segs[0].includes(':')) ||
+        segs.some((seg) => seg === '..')
+      ) {
+        throw new Error(`Unsafe TAR archive entry path rejected: ${fullPath}`);
+      }
+      if (entries.size >= MAX_BROWSER_ARCHIVE_ENTRIES) {
+        throw new Error(`Archive exceeds maximum browser entry limit (${MAX_BROWSER_ARCHIVE_ENTRIES}).`);
+      }
+      totalUncompressed += size;
+      if (totalUncompressed > MAX_BROWSER_ARCHIVE_BYTES) {
+        throw new Error(
+          `Archive exceeds maximum browser uncompressed size (${Math.round(MAX_BROWSER_ARCHIVE_BYTES / (1024 * 1024))} MB).`,
+        );
+      }
+      entries.set(normalized, bytes.slice(offset, offset + size));
+    }
+    offset += Math.ceil(size / 512) * 512;
   }
   return entries;
 }

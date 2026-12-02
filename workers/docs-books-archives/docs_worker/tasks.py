@@ -227,6 +227,7 @@ def _handle_pdf_security_pro(
             gs = shutil.which("gs") or shutil.which("gswin64c")
             if gs:
                 doc.close()
+                doc = None
                 run_safe_cli(
                     [
                         gs,
@@ -268,7 +269,8 @@ def _handle_pdf_security_pro(
 
         out_pages = len(doc)
     finally:
-        doc.close()
+        if doc is not None:
+            doc.close()
 
     return {
         "localPath": out_path,
@@ -456,12 +458,16 @@ def _handle_archive_pro_7z(
         elif meta.get("mime") == "application/x-7z-compressed" or src_path.suffix.lower() == ".7z":
             try:
                 safe_extract_7z(src_path, extract_dir, password=password or None)
-            except (py7zr.exceptions.UnsupportedCompressionMethodError, NotImplementedError):
+            except (py7zr.exceptions.UnsupportedCompressionMethodError, NotImplementedError) as exc:
+                if password:
+                    raise RuntimeError(
+                        "Encrypted .7z archive uses an unsupported compression codec; CLI fallback with passwords is disabled."
+                    ) from exc
                 if not seven_z:
                     raise
                 shutil.rmtree(extract_dir, ignore_errors=True)
                 extract_dir.mkdir(parents=True, exist_ok=True)
-                _extract_with_7z_cli(seven_z, src_path, extract_dir, password, out_dir.parent)
+                _extract_with_7z_cli(seven_z, src_path, extract_dir, "", out_dir.parent)
         elif seven_z:
             _extract_with_7z_cli(seven_z, src_path, extract_dir, password, out_dir.parent)
         else:
@@ -565,7 +571,7 @@ def _handle_tabular_polars_pro(
         elif mime == "application/json" or suffix == ".json":
             frames.append(pl.read_json(path).lazy())
         elif suffix in (".xlsx", ".xls"):
-            frames.append(pl.read_excel(path).lazy())
+            frames.append(pl.read_excel(path, engine="openpyxl").lazy())
         else:
             frames.append(pl.scan_csv(path, infer_schema_length=2000))
 

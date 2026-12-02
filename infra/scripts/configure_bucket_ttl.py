@@ -87,10 +87,19 @@ def configure_bucket() -> None:
             client.put_bucket_cors(Bucket=bucket, CORSConfiguration=cors_config)
             print(f"Configured bucket '{bucket}' CORS policy for {len(cors_origins)} origin(s).")
         except ClientError as exc:
-            print(
-                f"Warning: could not configure CORS policy on bucket '{bucket}': {exc}",
-                file=sys.stderr,
-            )
+            err_code = str(exc.response.get("Error", {}).get("Code", "")) if isinstance(exc.response, dict) else ""
+            is_minio = "minio" in (endpoint or "").lower()
+            if is_minio and err_code == "NotImplemented":
+                print(
+                    f"Info: MinIO handles CORS via MINIO_API_CORS_ALLOW_ORIGIN for bucket '{bucket}'.",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    f"Error: failed to configure required CORS policy on bucket '{bucket}': {exc}",
+                    file=sys.stderr,
+                )
+                raise
 
 
 if __name__ == "__main__":

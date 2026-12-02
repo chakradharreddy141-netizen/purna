@@ -1,7 +1,7 @@
 'use client';
 
 import type { ImagePreviewData } from '@purna/core';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { formatBytes } from '@/lib/worker-client';
 
 function bytesToDataUrl(bytes: ArrayBuffer | undefined, mime: string | undefined): string | null {
@@ -19,24 +19,31 @@ export function ImageComparePreview({
   outputMime: string;
 }) {
   const [splitPct, setSplitPct] = useState(50);
+  const [urls, setUrls] = useState<{ outUrl: string | null; origUrl: string | null }>({
+    outUrl: null,
+    origUrl: null,
+  });
   const first = data.items[0];
   const isSingleImageOutput = data.items.length === 1 && outputMime.startsWith('image/');
 
-  const urls = useMemo(() => {
+  useEffect(() => {
+    let cancelled = false;
     const outUrl = isSingleImageOutput ? bytesToDataUrl(outputBytes, first?.mime ?? outputMime) : null;
     const origUrl =
       isSingleImageOutput && first?.originalBytes
         ? bytesToDataUrl(first.originalBytes, first.originalMime ?? first.mime)
         : null;
-    return { outUrl, origUrl };
-  }, [isSingleImageOutput, outputBytes, outputMime, first]);
-
-  useEffect(() => {
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setUrls({ outUrl, origUrl });
+      }
+    });
     return () => {
-      if (urls.outUrl) URL.revokeObjectURL(urls.outUrl);
-      if (urls.origUrl) URL.revokeObjectURL(urls.origUrl);
+      cancelled = true;
+      if (outUrl) URL.revokeObjectURL(outUrl);
+      if (origUrl) URL.revokeObjectURL(origUrl);
     };
-  }, [urls]);
+  }, [isSingleImageOutput, outputBytes, outputMime, first]);
 
   return (
     <div

@@ -7,6 +7,7 @@ import type {
   WorkerToolRequest,
   WorkerToolResult,
 } from '@purna/core';
+import { JobCancelledError } from '@/lib/worker-client';
 
 interface PresignResponse {
   fileId: string;
@@ -16,6 +17,7 @@ interface PresignResponse {
   expiresInSec: number;
   headers: Record<string, string>;
   storageMode: string;
+  uploadToken?: string;
 }
 
 interface CloudEventPayload {
@@ -38,12 +40,21 @@ interface CloudEventPayload {
   error?: string | null;
 }
 
+function readStoredApiUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem('purna.apiUrl');
+  } catch {
+    return null;
+  }
+}
+
 export function isCloudApiConfigured(): boolean {
   if (typeof window === 'undefined') {
     return Boolean(process.env.NEXT_PUBLIC_API_URL);
   }
   const winOverride = (window as Window & { __PURNA_API_URL__?: string }).__PURNA_API_URL__;
-  const stored = window.localStorage.getItem('purna.apiUrl');
+  const stored = readStoredApiUrl();
   if (winOverride || stored || process.env.NEXT_PUBLIC_API_URL) {
     return true;
   }
@@ -55,14 +66,40 @@ export function getCloudApiBase(): string {
   if (typeof window !== 'undefined') {
     const winOverride = (window as Window & { __PURNA_API_URL__?: string }).__PURNA_API_URL__;
     if (winOverride) return winOverride.replace(/\/+$/, '');
-    const stored = window.localStorage.getItem('purna.apiUrl');
+    const stored = readStoredApiUrl();
     if (stored) return stored.replace(/\/+$/, '');
   }
   return (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
 }
 
+export function resolveSafeDownloadUrl(downloadUrl: string, apiBase: string): string {
+  const baseUrl = new URL(apiBase);
+  const resolved = new URL(downloadUrl, `${baseUrl.origin}/`);
+  if (resolved.protocol === 'https:') {
+    return resolved.toString();
+  }
+  const isLocalHost = resolved.hostname === 'localhost' || resolved.hostname === '127.0.0.1';
+  if (resolved.protocol === 'http:' && (resolved.origin === baseUrl.origin || isLocalHost)) {
+    return resolved.toString();
+  }
+  throw new Error(`Blocked unsafe output download URL origin (${resolved.origin}).`);
+}
+
+function parseCloudEventData(rawData: unknown): CloudEventPayload | null {
+  if (typeof rawData !== 'string' || !rawData) return null;
+  try {
+    const parsed = JSON.parse(rawData) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as CloudEventPayload;
+  } catch {
+    return null;
+  }
+}
+
 function inputPayloadToUint8Array(input: WorkerInputPayload): Uint8Array {
-  if (input.bytes) return new Uint8Array(input.bytes);
+  if (input.bytes) {
+    return input.bytes instanceof Uint8Array ? input.bytes : new Uint8Array(input.bytes);
+  }
   if (typeof input.rawText === 'string') return new TextEncoder().encode(input.rawText);
   throw new Error(`Input "${input.name}" is missing content bytes.`);
 }
@@ -75,8 +112,26 @@ async function uploadToPresignedUrl(
   onProgress: (fraction: number) => void,
   signal?: AbortSignal,
 ): Promise<void> {
+  if (signal?.aborted) {
+    throw new JobCancelledError('Cloud upload cancelled by user.');
+  }
+
   await new Promise<void>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    let settled = false;
+    const handleAbort = () => xhr.abort();
+
+    const cleanup = () => {
+      signal?.removeEventListener('abort', handleAbort);
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
     xhr.open(method, url, true);
     for (const [k, v] of Object.entries(headers)) {
       xhr.setRequestHeader(k, v);
@@ -87,36 +142,50 @@ async function uploadToPresignedUrl(
       }
     };
     xhr.onload = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve();
       } else {
         reject(new Error(`Presigned upload failed (HTTP ${xhr.status}): ${xhr.responseText || 'unknown error'}`));
       }
     };
-    xhr.onerror = () => reject(new Error('Network error during direct presigned upload.'));
-    xhr.onabort = () => reject(new Error('Cloud upload cancelled by user.'));
+    xhr.onerror = () => fail(new Error('Network error during direct presigned upload.'));
+    xhr.onabort = () => fail(new JobCancelledError('Cloud upload cancelled by user.'));
 
     if (signal) {
-      const handleAbort = () => xhr.abort();
       if (signal.aborted) {
-        xhr.abort();
+        fail(new JobCancelledError('Cloud upload cancelled by user.'));
         return;
       }
       signal.addEventListener('abort', handleAbort, { once: true });
     }
 
-    const bodyCopy = new ArrayBuffer(data.byteLength);
-    new Uint8Array(bodyCopy).set(data);
-    xhr.send(bodyCopy);
+    try {
+      const bodyPayload: ArrayBuffer =
+        data.buffer instanceof ArrayBuffer &&
+        data.byteOffset === 0 &&
+        data.byteLength === data.buffer.byteLength
+          ? data.buffer
+          : new Uint8Array(data).buffer;
+      xhr.send(bodyPayload);
+    } catch (err) {
+      fail(err instanceof Error ? err : new Error('Failed to start presigned upload.'));
+    }
   });
 }
 
 export async function runCloudToolJob(
   request: WorkerToolRequest,
   onProgress?: (event: WorkerProgressEvent) => void,
-  onJobCreated?: (remoteJobId: string) => void,
+  onJobCreated?: (remoteJobId: string, jobToken?: string) => void,
   signal?: AbortSignal,
 ): Promise<WorkerToolResult> {
+  if (signal?.aborted) {
+    throw new JobCancelledError('Cloud job cancelled by user.');
+  }
+
   const started = performance.now();
   const apiBase = getCloudApiBase();
 
@@ -127,7 +196,13 @@ export async function runCloudToolJob(
     message: 'Requesting encrypted presigned upload slot...',
   });
 
-  const uploadedRefs: Array<{ objectKey: string; filename: string; mime: string }> = [];
+  const uploadedRefs: Array<{
+    objectKey: string;
+    filename: string;
+    mime: string;
+    uploadToken?: string;
+  }> = [];
+
   for (let i = 0; i < request.inputs.length; i += 1) {
     const input = request.inputs[i]!;
     const bytes = inputPayloadToUint8Array(input);
@@ -146,6 +221,9 @@ export async function runCloudToolJob(
         signal,
       });
     } catch (err) {
+      if (signal?.aborted) {
+        throw new JobCancelledError('Cloud upload cancelled by user.');
+      }
       throw new Error(
         `Could not reach Purna cloud compute API (${apiBase}). Set NEXT_PUBLIC_API_URL or start the Phase 4 FastAPI server. (${(err as Error).message})`,
       );
@@ -178,6 +256,7 @@ export async function runCloudToolJob(
       objectKey: ticket.objectKey,
       filename: input.name,
       mime: input.mime,
+      ...(ticket.uploadToken ? { uploadToken: ticket.uploadToken } : {}),
     });
   }
 
@@ -204,45 +283,59 @@ export async function runCloudToolJob(
     throw new Error(errBody?.detail || `Job enqueue failed with HTTP ${jobRes.status}`);
   }
 
-  const jobInfo = (await jobRes.json()) as { jobId: string; queue: string; eventsUrl: string };
-  onJobCreated?.(jobInfo.jobId);
+  const jobInfo = (await jobRes.json()) as {
+    jobId: string;
+    queue: string;
+    eventsUrl: string;
+    jobToken?: string;
+  };
+  onJobCreated?.(jobInfo.jobId, jobInfo.jobToken);
+
+  if (signal?.aborted) {
+    void cancelCloudToolJob(jobInfo.jobId, jobInfo.jobToken);
+    throw new JobCancelledError('Cloud job cancelled by user.');
+  }
+
+  const eventsUrl = new URL(jobInfo.eventsUrl, `${apiBase}/`);
+  if (jobInfo.jobToken) {
+    eventsUrl.searchParams.set('token', jobInfo.jobToken);
+  }
 
   const completedPayload = await new Promise<CloudEventPayload>((resolve, reject) => {
-    const sse = new EventSource(jobInfo.eventsUrl);
+    const sse = new EventSource(eventsUrl.toString());
     let settled = false;
+
+    const handleAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      void cancelCloudToolJob(jobInfo.jobId, jobInfo.jobToken);
+      reject(new JobCancelledError('Cloud job cancelled by user.'));
+    };
 
     const cleanup = () => {
       sse.close();
+      signal?.removeEventListener('abort', handleAbort);
     };
 
     if (signal) {
-      signal.addEventListener(
-        'abort',
-        () => {
-          if (!settled) {
-            settled = true;
-            cleanup();
-            void cancelCloudToolJob(jobInfo.jobId);
-            reject(new Error('Cloud job cancelled by user.'));
-          }
-        },
-        { once: true },
-      );
+      if (signal.aborted) {
+        handleAbort();
+        return;
+      }
+      signal.addEventListener('abort', handleAbort, { once: true });
     }
 
     const handleProgress = (raw: MessageEvent) => {
-      try {
-        const evt = JSON.parse(raw.data) as CloudEventPayload;
-        const scaledPct = Math.max(34, Math.min(94, 34 + Math.round((evt.percent || 0) * 0.6)));
-        onProgress?.({
-          jobId: request.jobId,
-          stage: evt.status === 'downloading' ? 'reading' : 'processing',
-          percent: scaledPct,
-          message: evt.message || `Cloud worker (${evt.queue}): ${evt.status}`,
-        });
-      } catch {
-        // Ignore malformed telemetry frame
-      }
+      const evt = parseCloudEventData(raw.data);
+      if (!evt) return;
+      const scaledPct = Math.max(34, Math.min(94, 34 + Math.round((evt.percent || 0) * 0.6)));
+      onProgress?.({
+        jobId: request.jobId,
+        stage: evt.status === 'downloading' ? 'reading' : 'processing',
+        percent: scaledPct,
+        message: evt.message || `Cloud worker (${evt.queue}): ${evt.status}`,
+      });
     };
 
     sse.addEventListener('progress', handleProgress);
@@ -250,28 +343,25 @@ export async function runCloudToolJob(
       if (settled) return;
       settled = true;
       cleanup();
-      try {
-        resolve(JSON.parse(raw.data) as CloudEventPayload);
-      } catch (err) {
-        reject(err);
+      const evt = parseCloudEventData(raw.data);
+      if (!evt) {
+        reject(new Error('Cloud worker returned malformed completion payload.'));
+        return;
       }
+      resolve(evt);
     });
     sse.addEventListener('failed', (raw: MessageEvent) => {
       if (settled) return;
       settled = true;
       cleanup();
-      try {
-        const evt = JSON.parse(raw.data) as CloudEventPayload;
-        reject(new Error(evt.error || evt.message || 'Cloud worker failed cleanly.'));
-      } catch {
-        reject(new Error('Cloud worker failed cleanly.'));
-      }
+      const evt = parseCloudEventData(raw.data);
+      reject(new Error(evt?.error || evt?.message || 'Cloud worker failed cleanly.'));
     });
     sse.addEventListener('cancelled', () => {
       if (settled) return;
       settled = true;
       cleanup();
-      reject(new Error('Cloud job cancelled.'));
+      reject(new JobCancelledError('Cloud job cancelled.'));
     });
     sse.onerror = () => {
       if (settled) return;
@@ -286,6 +376,8 @@ export async function runCloudToolJob(
     throw new Error('Cloud worker finished without an output artifact.');
   }
 
+  const resolvedDownloadUrl = resolveSafeDownloadUrl(outMeta.downloadUrl, apiBase);
+
   onProgress?.({
     jobId: request.jobId,
     stage: 'writing',
@@ -293,7 +385,7 @@ export async function runCloudToolJob(
     message: `Downloading ${outMeta.filename} from ephemeral store...`,
   });
 
-  const dlRes = await fetch(outMeta.downloadUrl, { signal });
+  const dlRes = await fetch(resolvedDownloadUrl, { signal });
   if (!dlRes.ok) {
     throw new Error(`Output download failed (HTTP ${dlRes.status}).`);
   }
@@ -315,10 +407,28 @@ export async function runCloudToolJob(
   };
 }
 
-export async function cancelCloudToolJob(remoteJobId: string): Promise<void> {
+export async function getCloudToolJobStatus(
+  remoteJobId: string,
+  jobToken?: string,
+): Promise<CloudEventPayload> {
+  const apiBase = getCloudApiBase();
+  const res = await fetch(`${apiBase}/v1/jobs/${encodeURIComponent(remoteJobId)}`, {
+    headers: jobToken ? { 'X-Job-Token': jobToken } : undefined,
+  });
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => null);
+    throw new Error(errBody?.detail || `Job status check failed with HTTP ${res.status}`);
+  }
+  return (await res.json()) as CloudEventPayload;
+}
+
+export async function cancelCloudToolJob(remoteJobId: string, jobToken?: string): Promise<void> {
   const apiBase = getCloudApiBase();
   try {
-    await fetch(`${apiBase}/v1/jobs/${remoteJobId}/cancel`, { method: 'POST' });
+    await fetch(`${apiBase}/v1/jobs/${encodeURIComponent(remoteJobId)}/cancel`, {
+      method: 'POST',
+      headers: jobToken ? { 'X-Job-Token': jobToken } : undefined,
+    });
   } catch {
     // Ignore cleanup errors on already-terminated remote job
   }

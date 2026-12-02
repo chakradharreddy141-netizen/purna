@@ -13,47 +13,27 @@ import {
   type WorkerOutputArtifact,
   type WorkerProgressEvent,
 } from '@purna/core';
-import {
-  AlertTriangle,
-  ArrowDown,
-  ArrowLeft,
-  ArrowLeftRight,
-  ArrowUp,
-  Download,
-  FileText,
-  Play,
-  Square,
-  Trash2,
-  Upload,
-} from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Play, Square } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
-import { ChainingBar } from '@/components/chaining-bar';
-import { ArchivePreview } from '@/components/outputs/archive-preview';
-import { CodePreview } from '@/components/outputs/code-preview';
-import { DiffPreview } from '@/components/outputs/diff-preview';
-import { FilePreview } from '@/components/outputs/file-preview';
-import { HashPreview } from '@/components/outputs/hash-preview';
-import { ImageComparePreview } from '@/components/outputs/image-compare-preview';
-import { MediaPreview } from '@/components/outputs/media-preview';
-import { PdfPreview } from '@/components/outputs/pdf-preview';
-import { TablePreview } from '@/components/outputs/table-preview';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ParameterPanel } from '@/components/parameter-panel';
 import { PrivacyBadge } from '@/components/privacy-badge';
 import type { PdfPageOp } from '@/components/stages/pdf-pages-stage';
+import { OutputRenderer } from '@/components/workspace/output-renderer';
+import { ToolStagingZone } from '@/components/workspace/tool-staging-zone';
+import { cancelCloudToolJob } from '@/lib/cloud-client';
+import { runCloudJobWithFallback } from '@/lib/cloud-fallback';
 import {
   fileToStagedItem,
   rawTextToStagedItem,
   usePipeStore,
   type StagedInputItem,
 } from '@/lib/pipe-store';
-import { cancelCloudToolJob } from '@/lib/cloud-client';
-import { runCloudJobWithFallback } from '@/lib/cloud-fallback';
 import {
   cancelLocalToolJob,
   downloadArtifact,
-  formatBytes,
+  isJobCancelledError,
   runLocalToolJob,
 } from '@/lib/worker-client';
 
@@ -74,6 +54,10 @@ const VideoTimelineStage = dynamic(
 
 interface ToolWorkspaceProps {
   tool: ToolConfig;
+}
+
+function estimateUtf8Bytes(text: string): number {
+  return text.length === 0 ? 0 : text.length * 2;
 }
 
 export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
@@ -125,7 +109,9 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
     crossOriginIsolated: false,
   });
   const cloudAbortRef = useRef<AbortController | null>(null);
+  const localAbortRef = useRef<AbortController | null>(null);
   const remoteJobIdRef = useRef<string | null>(null);
+  const remoteJobTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
     const syncTelemetry = () => setTelemetry(detectDeviceTelemetry());
@@ -134,19 +120,15 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
     return () => window.removeEventListener('resize', syncTelemetry);
   }, []);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const slotAInputRef = useRef<HTMLInputElement | null>(null);
-  const slotBInputRef = useRef<HTMLInputElement | null>(null);
-
   const totalBytes = useMemo(() => {
     if (isDualSlot) {
       return (
-        (slotAItem?.size ?? new TextEncoder().encode(slotAText).byteLength) +
-        (slotBItem?.size ?? new TextEncoder().encode(slotBText).byteLength)
+        (slotAItem?.size ?? estimateUtf8Bytes(slotAText)) +
+        (slotBItem?.size ?? estimateUtf8Bytes(slotBText))
       );
     }
     if (inputMode === 'paste' && stagedItems.length === 0) {
-      return new TextEncoder().encode(rawPasteText).byteLength;
+      return estimateUtf8Bytes(rawPasteText);
     }
     return stagedItems.reduce((sum, item) => sum + item.size, 0);
   }, [isDualSlot, slotAItem, slotBItem, slotAText, slotBText, inputMode, stagedItems, rawPasteText]);
@@ -185,6 +167,11 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
     return resolvePrivacyStatus(tool, totalBytes, telemetry.isMobile);
   }, [executionRoute, forceLocalOverride, guardrailDecision.canOverrideLocally, tool, totalBytes, telemetry.isMobile]);
 
+  const resetRouteOverrides = useCallback(() => {
+    setForceLocalOverride(false);
+    setPreferCloudForHybrid(false);
+  }, []);
+
   const handleParamChange = useCallback((key: string, value: unknown) => {
     setParams((prev) => ({ ...prev, [key]: value }));
   }, []);
@@ -200,23 +187,23 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
   const addFiles = useCallback(
     async (files: FileList | null) => {
       if (!files || files.length === 0) return;
-      const converted = await Promise.all(
-        Array.from(files).map((f) => fileToStagedItem(f, 'upload')),
-      );
-      setInputMode('files');
-      setErrorMsg(null);
-      setStagedItems((prev) => {
-        if (tool.inputSlots.max === 1) return [converted[0]!];
-        return [...prev, ...converted].slice(0, tool.inputSlots.max);
-      });
+      try {
+        const converted = await Promise.all(
+          Array.from(files).map((f) => fileToStagedItem(f, 'upload')),
+        );
+        resetRouteOverrides();
+        setInputMode('files');
+        setErrorMsg(null);
+        setStagedItems((prev) => {
+          if (tool.inputSlots.max === 1) return [converted[0]!];
+          return [...prev, ...converted].slice(0, tool.inputSlots.max);
+        });
+      } catch (err) {
+        setErrorMsg((err as Error).message || 'Failed to read selected file.');
+      }
     },
-    [tool.inputSlots.max],
+    [tool.inputSlots.max, resetRouteOverrides],
   );
-
-  const handleDropSingleOrMulti = (event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    void addFiles(event.dataTransfer.files);
-  };
 
   const moveItem = (index: number, delta: -1 | 1) => {
     setStagedItems((prev) => {
@@ -229,13 +216,37 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
     });
   };
 
+  const removeItem = (id: string) => {
+    resetRouteOverrides();
+    setStagedItems((prev) => prev.filter((x) => x.id !== id));
+  };
+
   const assignSlotFile = async (slot: 'A' | 'B', files: FileList | null) => {
     const file = files?.[0];
     if (!file) return;
-    const item = await fileToStagedItem(file, 'upload');
-    setErrorMsg(null);
-    if (slot === 'A') setSlotAItem(item);
-    else setSlotBItem(item);
+    try {
+      const item = await fileToStagedItem(file, 'upload');
+      resetRouteOverrides();
+      setErrorMsg(null);
+      if (slot === 'A') setSlotAItem(item);
+      else setSlotBItem(item);
+    } catch (err) {
+      setErrorMsg((err as Error).message || 'Failed to read selected file.');
+    }
+  };
+
+  const clearSlotItem = (slot: 'A' | 'B') => {
+    resetRouteOverrides();
+    if (slot === 'A') setSlotAItem(null);
+    else setSlotBItem(null);
+  };
+
+  const handleInputModeChange = (mode: 'files' | 'paste') => {
+    if (mode === 'paste') {
+      resetRouteOverrides();
+      setStagedItems([]);
+    }
+    setInputMode(mode);
   };
 
   const swapDualSlots = () => {
@@ -341,6 +352,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
         const controller = new AbortController();
         cloudAbortRef.current = controller;
         remoteJobIdRef.current = null;
+        remoteJobTokenRef.current = null;
         const result = await runCloudJobWithFallback(
           {
             jobId,
@@ -349,8 +361,9 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
             params,
           },
           (evt) => setProgress(evt),
-          (rid) => {
+          (rid, token) => {
             remoteJobIdRef.current = rid;
+            remoteJobTokenRef.current = token ?? null;
           },
           controller.signal,
         );
@@ -361,6 +374,8 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
         setDurationMs(result.durationMs);
         recordCompletedStep(tool.id, tool.name, params);
       } else {
+        const controller = new AbortController();
+        localAbortRef.current = controller;
         const result = await runLocalToolJob(
           tool.domain,
           {
@@ -370,16 +385,26 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
             params,
           },
           (evt) => setProgress(evt),
+          controller.signal,
         );
         setOutputs(result.outputs);
         setDurationMs(result.durationMs);
         recordCompletedStep(tool.id, tool.name, params);
       }
     } catch (error) {
+      if (
+        isJobCancelledError(error) ||
+        cloudAbortRef.current?.signal.aborted ||
+        localAbortRef.current?.signal.aborted
+      ) {
+        return;
+      }
       setErrorMsg((error as Error).message || 'Processing failed.');
     } finally {
       cloudAbortRef.current = null;
+      localAbortRef.current = null;
       remoteJobIdRef.current = null;
+      remoteJobTokenRef.current = null;
       setRunning(false);
       setActiveJobId(null);
       setProgress(null);
@@ -391,9 +416,10 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
     if (cloudAbortRef.current) {
       cloudAbortRef.current.abort();
       if (remoteJobIdRef.current) {
-        await cancelCloudToolJob(remoteJobIdRef.current);
+        await cancelCloudToolJob(remoteJobIdRef.current, remoteJobTokenRef.current ?? undefined);
       }
     } else {
+      localAbortRef.current?.abort();
       await cancelLocalToolJob(tool.domain, activeJobId);
     }
     setRunning(false);
@@ -405,16 +431,22 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
     async (entryPath: string) => {
       const workerInputs = buildWorkerInputs();
       if (workerInputs.length === 0) return;
-      const jobId = `extract-${Date.now()}`;
-      const res = await runLocalToolJob('archives', {
-        jobId,
-        toolId: 'archive-extract',
-        inputs: workerInputs,
-        params: { filterPattern: entryPath },
-      });
-      const first = res.outputs[0];
-      if (first) {
-        downloadArtifact(first);
+      try {
+        const jobId = `extract-${Date.now()}`;
+        const res = await runLocalToolJob('archives', {
+          jobId,
+          toolId: 'archive-extract',
+          inputs: workerInputs,
+          params: { filterPattern: entryPath },
+        });
+        const first = res.outputs[0];
+        if (first) {
+          downloadArtifact(first);
+        }
+      } catch (error) {
+        if (!isJobCancelledError(error)) {
+          setErrorMsg((error as Error).message || 'Archive entry extraction failed.');
+        }
       }
     },
     [buildWorkerInputs],
@@ -437,7 +469,6 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div
         className="flex flex-col gap-3 border-b pb-5 sm:flex-row sm:items-end sm:justify-between"
         style={{ borderColor: 'var(--border)' }}
@@ -448,7 +479,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
             className="inline-flex items-center gap-1.5 text-xs font-medium transition-colors hover:underline"
             style={{ color: 'var(--ink-muted)' }}
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
             <span>All tools</span>
           </Link>
           <h1 className="font-display text-2xl font-semibold sm:text-3xl">{tool.name}</h1>
@@ -474,358 +505,33 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
         </div>
       </div>
 
-      {/* Main Responsive Workspace Grid */}
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="min-w-0 space-y-6">
-          {isDualSlot ? (
-            <section className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="font-display text-sm font-semibold">Inputs to compare</h2>
-                <button
-                  type="button"
-                  onClick={swapDualSlots}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap transition-colors hover:bg-[var(--bg-muted)]"
-                  style={{
-                    backgroundColor: 'var(--bg-surface)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--ink-secondary)',
-                  }}
-                >
-                  <ArrowLeftRight className="h-3.5 w-3.5" />
-                  <span>Swap A / B</span>
-                </button>
-              </div>
+          <ToolStagingZone
+            tool={tool}
+            isDualSlot={isDualSlot}
+            stagedItems={stagedItems}
+            rawPasteText={rawPasteText}
+            inputMode={inputMode}
+            slotAItem={slotAItem}
+            slotBItem={slotBItem}
+            slotAText={slotAText}
+            slotBText={slotBText}
+            onInputModeChange={handleInputModeChange}
+            onRawPasteTextChange={setRawPasteText}
+            onAddFiles={addFiles}
+            onMoveItem={moveItem}
+            onRemoveItem={removeItem}
+            onAssignSlotFile={assignSlotFile}
+            onClearSlotItem={clearSlotItem}
+            onSetSlotText={(slot, text) => (slot === 'A' ? setSlotAText(text) : setSlotBText(text))}
+            onSwapDualSlots={swapDualSlots}
+          />
 
-              <div className="grid gap-4 sm:grid-cols-2">
-                {(['A', 'B'] as const).map((slot) => {
-                  const item = slot === 'A' ? slotAItem : slotBItem;
-                  const text = slot === 'A' ? slotAText : slotBText;
-                  const setText = slot === 'A' ? setSlotAText : setSlotBText;
-                  const clearItem = () => (slot === 'A' ? setSlotAItem(null) : setSlotBItem(null));
-                  const label = tool.inputSlots.labels?.[slot === 'A' ? 0 : 1] ?? `Input ${slot}`;
-                  const ref = slot === 'A' ? slotAInputRef : slotBInputRef;
-
-                  return (
-                    <div
-                      key={slot}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        void assignSlotFile(slot, e.dataTransfer.files);
-                      }}
-                      className="flex flex-col gap-3 rounded-lg border p-4"
-                      style={{
-                        backgroundColor: 'var(--bg-surface)',
-                        borderColor: 'var(--border)',
-                      }}
-                    >
-                      <input
-                        ref={ref}
-                        type="file"
-                        className="sr-only"
-                        aria-label={`Choose file for ${label}`}
-                        onChange={(e) => {
-                          void assignSlotFile(slot, e.target.files);
-                          e.target.value = '';
-                        }}
-                      />
-
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                          {label}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => ref.current?.click()}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded border px-2.5 text-xs font-medium whitespace-nowrap hover:bg-[var(--bg-muted)]"
-                          style={{
-                            borderColor: 'var(--border)',
-                            color: 'var(--ink-secondary)',
-                          }}
-                        >
-                          <Upload className="h-3.5 w-3.5" />
-                          <span>Choose file</span>
-                        </button>
-                      </div>
-
-                      {item ? (
-                        <div
-                          className="flex items-center justify-between gap-2 rounded-md border px-3 py-2.5"
-                          style={{
-                            backgroundColor: 'var(--bg-muted)',
-                            borderColor: 'var(--border)',
-                          }}
-                        >
-                          <div className="min-w-0 space-y-1">
-                            <p className="truncate text-xs font-medium" style={{ color: 'var(--ink-primary)' }}>
-                              {item.name}
-                            </p>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-mono text-[11px]" style={{ color: 'var(--ink-secondary)' }}>
-                                {item.detected.mime}
-                              </span>
-                              <span className="font-mono text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                                · {formatBytes(item.size)}
-                              </span>
-                              {item.sourceLabel === 'piped' && (
-                                <span
-                                  className="rounded px-1.5 py-0.5 font-mono text-[10px]"
-                                  style={{
-                                    backgroundColor: 'var(--accent-soft)',
-                                    color: 'var(--accent)',
-                                  }}
-                                >
-                                  piped
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={clearItem}
-                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded hover:bg-[var(--bg-surface)]"
-                            style={{ color: 'var(--ink-muted)' }}
-                            aria-label={`Clear ${label}`}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </div>
-                      ) : (
-                        <textarea
-                          value={text}
-                          onChange={(e) => setText(e.target.value)}
-                          rows={6}
-                          placeholder={`Paste ${label.toLowerCase()} text or drop a file here...`}
-                          className="w-full rounded-md border p-3 font-mono text-xs leading-relaxed"
-                          style={{
-                            backgroundColor: 'var(--bg-canvas)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--ink-primary)',
-                          }}
-                        />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          ) : (
-            <section
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={handleDropSingleOrMulti}
-              className="rounded-lg border p-4 sm:p-5 space-y-4"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border)',
-              }}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple={tool.inputSlots.max > 1}
-                className="sr-only"
-                aria-label="Upload input file"
-                onChange={(e) => {
-                  void addFiles(e.target.files);
-                  e.target.value = '';
-                }}
-              />
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div
-                  className="flex items-center gap-1 rounded-md border p-0.5"
-                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-muted)' }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setInputMode('files')}
-                    className="min-h-[34px] rounded px-3 text-xs font-medium whitespace-nowrap transition-colors"
-                    style={{
-                      backgroundColor: inputMode === 'files' ? 'var(--bg-surface)' : 'transparent',
-                      color: inputMode === 'files' ? 'var(--ink-primary)' : 'var(--ink-muted)',
-                    }}
-                  >
-                    Upload file{tool.inputSlots.max > 1 ? 's' : ''}
-                  </button>
-                  {tool.supportsRawTextInput && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStagedItems([]);
-                        setInputMode('paste');
-                      }}
-                      className="min-h-[34px] rounded px-3 text-xs font-medium whitespace-nowrap transition-colors"
-                      style={{
-                        backgroundColor: inputMode === 'paste' ? 'var(--bg-surface)' : 'transparent',
-                        color: inputMode === 'paste' ? 'var(--ink-primary)' : 'var(--ink-muted)',
-                      }}
-                    >
-                      Paste text
-                    </button>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border px-3 text-xs font-medium whitespace-nowrap hover:bg-[var(--bg-muted)]"
-                  style={{
-                    borderColor: 'var(--border)',
-                    color: 'var(--ink-primary)',
-                  }}
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>
-                    {stagedItems.length > 0 && tool.inputSlots.max > 1 ? 'Add files' : 'Browse file'}
-                  </span>
-                </button>
-              </div>
-
-              {inputMode === 'paste' && stagedItems.length === 0 ? (
-                <textarea
-                  value={rawPasteText}
-                  onChange={(e) => setRawPasteText(e.target.value)}
-                  rows={8}
-                  placeholder="Paste text, CSV, JSON, YAML, XML, SVG, or Markdown here..."
-                  className="w-full rounded-md border p-3 font-mono text-xs leading-relaxed"
-                  style={{
-                    backgroundColor: 'var(--bg-canvas)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--ink-primary)',
-                  }}
-                />
-              ) : stagedItems.length === 0 ? (
-                <div
-                  onClick={() => fileInputRef.current?.click()}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') fileInputRef.current?.click();
-                  }}
-                  className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-md border border-dashed px-4 py-10 text-center transition-colors hover:border-[var(--accent)]"
-                  style={{
-                    borderColor: 'var(--border-strong)',
-                    backgroundColor: 'var(--bg-canvas)',
-                  }}
-                >
-                  <FileText className="h-5 w-5" style={{ color: 'var(--ink-muted)' }} />
-                  <p className="text-sm font-medium" style={{ color: 'var(--ink-primary)' }}>
-                    Drop {tool.inputSlots.max > 1 ? `up to ${tool.inputSlots.max} files` : 'a file'} here or click to browse
-                  </p>
-                  <p className="font-mono text-xs" style={{ color: 'var(--ink-muted)' }}>
-                    Accepted: {tool.acceptedInputs.join(', ')}
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-2" data-testid="staging-grid">
-                  {stagedItems.map((item, idx) => (
-                    <div
-                      key={item.id}
-                      className="flex items-center justify-between gap-3 rounded-md border px-3.5 py-2.5"
-                      style={{
-                        backgroundColor: 'var(--bg-muted)',
-                        borderColor: 'var(--border)',
-                      }}
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate text-sm font-medium" style={{ color: 'var(--ink-primary)' }}>
-                            {item.name}
-                          </span>
-                          <span
-                            className="rounded px-1.5 py-0.5 font-mono text-[11px]"
-                            style={{
-                              backgroundColor: 'var(--bg-surface)',
-                              color: 'var(--ink-secondary)',
-                            }}
-                          >
-                            {item.detected.mime}
-                          </span>
-                          <span className="font-mono text-xs tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                            {formatBytes(item.size)}
-                          </span>
-                          {item.sourceLabel === 'piped' && (
-                            <span
-                              className="rounded px-1.5 py-0.5 font-mono text-[10px]"
-                              style={{
-                                backgroundColor: 'var(--accent-soft)',
-                                color: 'var(--accent)',
-                              }}
-                            >
-                              piped in memory
-                            </span>
-                          )}
-                        </div>
-
-                        {item.detected.extensionMismatch && (
-                          <p
-                            className="inline-flex items-center gap-1 text-xs"
-                            style={{ color: 'var(--status-cloud-ink)' }}
-                          >
-                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                            <span>
-                              Extension mismatch: declared .{item.detected.declaredExtension}, detected .{item.detected.extension}
-                            </span>
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-1">
-                        {stagedItems.length > 1 && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => moveItem(idx, -1)}
-                              disabled={idx === 0}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded border disabled:opacity-30"
-                              style={{
-                                backgroundColor: 'var(--bg-surface)',
-                                borderColor: 'var(--border)',
-                                color: 'var(--ink-secondary)',
-                              }}
-                              aria-label={`Move ${item.name} up`}
-                            >
-                              <ArrowUp className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => moveItem(idx, 1)}
-                              disabled={idx === stagedItems.length - 1}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded border disabled:opacity-30"
-                              style={{
-                                backgroundColor: 'var(--bg-surface)',
-                                borderColor: 'var(--border)',
-                                color: 'var(--ink-secondary)',
-                              }}
-                              aria-label={`Move ${item.name} down`}
-                            >
-                              <ArrowDown className="h-3.5 w-3.5" />
-                            </button>
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setStagedItems((prev) => prev.filter((x) => x.id !== item.id))}
-                          className="inline-flex h-8 w-8 items-center justify-center rounded hover:bg-[var(--bg-surface)]"
-                          style={{ color: 'var(--ink-muted)' }}
-                          aria-label={`Remove ${item.name}`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* Visual PDF Page Thumbnail Grid when tool.interactiveMode === 'pdf-pages' */}
           {firstPdfBytes && (
             <PdfPagesStage pdfBytes={firstPdfBytes} onChange={handlePdfPagesChange} />
           )}
 
-          {/* Interactive Web Audio Waveform Stage */}
           {firstAudioBytes && (
             <AudioWaveformStage
               audioBytes={firstAudioBytes}
@@ -835,7 +541,6 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
             />
           )}
 
-          {/* Interactive Video Timeline Scrubber Stage */}
           {firstVideoItem?.bytes && (
             <VideoTimelineStage
               videoBytes={firstVideoItem.bytes}
@@ -846,10 +551,10 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
             />
           )}
 
-          {/* Device RAM / File-Size Guardrail Banner */}
           {totalBytes > 0 && guardrailDecision.exceedsRecommendedLimit && (
             <div
               data-testid="guardrail-banner"
+              aria-live="polite"
               className="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-xs"
               style={{
                 backgroundColor: 'var(--status-cloud-bg)',
@@ -858,13 +563,14 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
               }}
             >
               <div className="flex items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>{guardrailDecision.reason}</span>
               </div>
               {guardrailDecision.canOverrideLocally && (
                 <button
                   type="button"
                   data-testid="force-local-override-btn"
+                  aria-pressed={forceLocalOverride}
                   onClick={() => setForceLocalOverride((v) => !v)}
                   className="inline-flex min-h-[34px] items-center rounded-md border px-3 text-xs font-medium whitespace-nowrap"
                   style={{
@@ -879,10 +585,10 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
             </div>
           )}
 
-          {/* Worker Progress & Error Banner */}
           {running && progress && (
             <div
-              className="rounded-lg border p-4 space-y-2"
+              aria-live="polite"
+              className="space-y-2 rounded-lg border p-4"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border)',
@@ -896,7 +602,15 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
                   {progress.percent}%
                 </span>
               </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-muted)' }}>
+              <div
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={progress.percent}
+                aria-label={progress.message || 'Processing progress'}
+                className="h-1.5 w-full overflow-hidden rounded-full"
+                style={{ backgroundColor: 'var(--bg-muted)' }}
+              >
                 <div
                   className="h-full transition-all"
                   style={{
@@ -925,6 +639,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
           {fallbackNotice && (
             <div
               data-testid="cloud-fallback-notice"
+              aria-live="polite"
               className="rounded-lg border px-4 py-2.5 text-xs"
               style={{
                 backgroundColor: 'var(--status-local-bg)',
@@ -936,85 +651,17 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
             </div>
           )}
 
-          {/* State 4: Output & Pipe Output To... Chaining Bar */}
-          {outputs.length > 0 && (
-            <section className="space-y-6" data-testid="workspace-output">
-              {outputs.map((artifact) => (
-                <div key={artifact.id} className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                      <h2 className="font-display text-base font-semibold">Output</h2>
-                      <span
-                        className="rounded px-2 py-0.5 font-mono text-xs"
-                        style={{
-                          backgroundColor: 'var(--bg-muted)',
-                          color: 'var(--ink-secondary)',
-                        }}
-                      >
-                        {artifact.filename}
-                      </span>
-                      {durationMs !== null && (
-                        <span className="font-mono text-xs tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                          {durationMs} ms
-                        </span>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => downloadArtifact(artifact)}
-                      className="inline-flex min-h-[40px] items-center gap-2 rounded-md border px-3.5 text-xs font-medium whitespace-nowrap transition-colors hover:border-[var(--accent)]"
-                      style={{
-                        backgroundColor: 'var(--bg-surface)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--ink-primary)',
-                      }}
-                    >
-                      <Download className="h-4 w-4" style={{ color: 'var(--accent)' }} />
-                      <span>Download {artifact.filename}</span>
-                    </button>
-                  </div>
-
-                  {artifact.previewKind === 'code' && <CodePreview data={artifact.previewData} />}
-                  {artifact.previewKind === 'checksum' && <HashPreview data={artifact.previewData} />}
-                  {artifact.previewKind === 'diff' && <DiffPreview data={artifact.previewData} />}
-                  {artifact.previewKind === 'pdf' && <PdfPreview data={artifact.previewData} />}
-                  {artifact.previewKind === 'image' && (
-                    <ImageComparePreview
-                      data={artifact.previewData}
-                      outputBytes={artifact.bytes}
-                      outputMime={artifact.mime}
-                    />
-                  )}
-                  {artifact.previewKind === 'table' && <TablePreview data={artifact.previewData} />}
-                  {artifact.previewKind === 'archive' && (
-                    <ArchivePreview
-                      data={artifact.previewData}
-                      onExtractEntry={
-                        tool.id === 'archive-inspector' ? handleSelectiveArchiveExtract : undefined
-                      }
-                    />
-                  )}
-                  {artifact.previewKind === 'media' && (
-                    <MediaPreview
-                      data={artifact.previewData}
-                      outputBytes={artifact.bytes}
-                      outputMime={artifact.mime}
-                    />
-                  )}
-                  {artifact.previewKind === 'file' && <FilePreview data={artifact.previewData} />}
-
-                  <ChainingBar artifact={artifact} currentToolId={tool.id} />
-                </div>
-              ))}
-            </section>
-          )}
+          <OutputRenderer
+            outputs={outputs}
+            durationMs={durationMs}
+            toolId={tool.id}
+            onSelectiveArchiveExtract={handleSelectiveArchiveExtract}
+          />
         </div>
 
-        {/* State 3: Contextual Parameter Panel */}
         <aside className="lg:sticky lg:top-20 lg:self-start">
           <div
-            className="rounded-lg border p-5 space-y-5"
+            className="space-y-5 rounded-lg border p-5"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border)',
@@ -1032,19 +679,23 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
 
             {tool.engineTarget === 'hybrid' && hasCloudBackend && (
               <div
+                role="tablist"
+                aria-label="Execution engine"
                 className="flex items-center justify-between gap-2 rounded-md border p-1 text-xs"
                 style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-muted)' }}
                 data-testid="execution-route-toggle"
               >
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={executionRoute === 'local'}
                   onClick={() => {
                     setPreferCloudForHybrid(false);
                     if (guardrailDecision.exceedsRecommendedLimit && guardrailDecision.canOverrideLocally) {
                       setForceLocalOverride(true);
                     }
                   }}
-                  className="flex-1 min-h-[32px] rounded px-2 font-medium transition-colors"
+                  className="min-h-[32px] flex-1 rounded px-2 font-medium transition-colors"
                   style={{
                     backgroundColor: executionRoute === 'local' ? 'var(--bg-surface)' : 'transparent',
                     color: executionRoute === 'local' ? 'var(--ink-primary)' : 'var(--ink-muted)',
@@ -1054,12 +705,14 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
                 </button>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={executionRoute === 'cloud'}
                   data-testid="switch-cloud-worker-btn"
                   onClick={() => {
                     setForceLocalOverride(false);
                     setPreferCloudForHybrid(true);
                   }}
-                  className="flex-1 min-h-[32px] rounded px-2 font-medium transition-colors"
+                  className="min-h-[32px] flex-1 rounded px-2 font-medium transition-colors"
                   style={{
                     backgroundColor: executionRoute === 'cloud' ? 'var(--bg-surface)' : 'transparent',
                     color: executionRoute === 'cloud' ? 'var(--ink-primary)' : 'var(--ink-muted)',
@@ -1088,7 +741,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
                     borderColor: 'var(--border)',
                   }}
                 >
-                  <Square className="h-4 w-4" />
+                  <Square className="h-4 w-4" aria-hidden="true" />
                   <span>Cancel job</span>
                 </button>
               ) : (
@@ -1103,7 +756,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
                   }}
                   data-testid="run-tool-button"
                 >
-                  <Play className="h-4 w-4" />
+                  <Play className="h-4 w-4" aria-hidden="true" />
                   <span>{tool.ctaLabel}</span>
                 </button>
               )}

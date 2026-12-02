@@ -12,7 +12,9 @@
     "build:standalone": "node --input-type=module -e \"import { execSync } from 'node:child_process'; execSync('npm run build', { stdio: 'inherit', env: { ...process.env, NEXT_STANDALONE: '1' } })\"",
     "start": "next start",
     "typecheck": "next typegen && tsc --noEmit",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "vitest run",
+    "test:e2e": "node e2e/smoke.mjs"
   },
   "dependencies": {
     "@purna/core": "*",
@@ -35,6 +37,7 @@
     "@types/react-dom": "^19.1.0",
     "eslint": "^9.39.0",
     "eslint-config-next": "^16.4.6",
+    "puppeteer-core": "^26.0.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3"
   }

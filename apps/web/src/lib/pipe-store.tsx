@@ -31,12 +31,22 @@ export type ThemeMode = 'light' | 'dark';
 
 const THEME_KEY = 'purna-theme';
 const themeListeners = new Set<() => void>();
+let memoryTheme: ThemeMode | null = null;
 
 function readThemeSnapshot(): ThemeMode {
   if (typeof window === 'undefined') return 'light';
-  const stored = window.localStorage.getItem(THEME_KEY);
-  if (stored === 'dark' || stored === 'light') return stored;
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  try {
+    const stored = window.localStorage.getItem(THEME_KEY);
+    if (stored === 'dark' || stored === 'light') return stored;
+  } catch {
+    if (memoryTheme) return memoryTheme;
+  }
+  if (memoryTheme) return memoryTheme;
+  try {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
 }
 
 function subscribeTheme(listener: () => void): () => void {
@@ -52,7 +62,12 @@ function subscribeTheme(listener: () => void): () => void {
 }
 
 function writeThemeSnapshot(next: ThemeMode): void {
-  window.localStorage.setItem(THEME_KEY, next);
+  memoryTheme = next;
+  try {
+    window.localStorage.setItem(THEME_KEY, next);
+  } catch {
+    // Ignore restricted storage errors (e.g. private browsing / blocked storage)
+  }
   document.documentElement.classList.toggle('dark', next === 'dark');
   for (const listener of themeListeners) {
     listener();

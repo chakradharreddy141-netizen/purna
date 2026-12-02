@@ -46,7 +46,11 @@ function readLocalFallback(): WorkflowRecipe[] {
 
 function writeLocalFallback(recipes: WorkflowRecipe[]): void {
   if (typeof window === 'undefined') return;
-  window.localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(recipes));
+  try {
+    window.localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(recipes));
+  } catch {
+    // Ignore storage quota or SecurityError in restricted browser modes
+  }
 }
 
 export async function listWorkflowRecipes(): Promise<WorkflowRecipe[]> {
@@ -142,24 +146,31 @@ export async function syncRecipeToSupabase(recipe: WorkflowRecipe): Promise<{ ok
   if (!url || !anonKey) {
     return { ok: false, message: 'Supabase env vars not configured; recipe kept safely in local IndexedDB.' };
   }
-  const res = await fetch(`${url.replace(/\/+$/, '')}/rest/v1/purna_workflow_recipes`, {
-    method: 'POST',
-    headers: {
-      apikey: anonKey,
-      Authorization: `Bearer ${anonKey}`,
-      'Content-Type': 'application/json',
-      Prefer: 'resolution=merge-duplicates',
-    },
-    body: JSON.stringify({
-      id: recipe.id,
-      name: recipe.name,
-      description: recipe.description,
-      recipe_json: recipe,
-      updated_at: recipe.updatedAt,
-    }),
-  });
-  if (!res.ok) {
-    return { ok: false, message: `Supabase sync failed (HTTP ${res.status}). Local IndexedDB copy preserved.` };
+  try {
+    const res = await fetch(`${url.replace(/\/+$/, '')}/rest/v1/purna_workflow_recipes`, {
+      method: 'POST',
+      headers: {
+        apikey: anonKey,
+        Authorization: `Bearer ${anonKey}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates',
+      },
+      body: JSON.stringify({
+        id: recipe.id,
+        name: recipe.name,
+        description: recipe.description,
+        recipe_json: recipe,
+        updated_at: recipe.updatedAt,
+      }),
+    });
+    if (!res.ok) {
+      return { ok: false, message: `Supabase sync failed (HTTP ${res.status}). Local IndexedDB copy preserved.` };
+    }
+    return { ok: true, message: 'Synced recipe to Supabase cleanly.' };
+  } catch (err) {
+    return {
+      ok: false,
+      message: `Supabase sync error (${(err as Error).message || 'network unavailable'}). Local IndexedDB copy preserved.`,
+    };
   }
-  return { ok: true, message: 'Synced recipe to Supabase cleanly.' };
 }

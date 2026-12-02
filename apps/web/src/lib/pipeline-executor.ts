@@ -21,7 +21,7 @@ export async function executeMultiHopPathInBrowser(options: {
   return executeWorkflowSteps({
     steps: conversionPathToSteps(options.path),
     initialInputs: options.initialInputs,
-    runLocal: runLocalToolJob,
+    runLocal: (domain, req, cb) => runLocalToolJob(domain, req, cb, options.signal),
     runCloud: (req, cb) => runCloudJobWithFallback(req, cb, undefined, options.signal),
     onProgress: options.onProgress,
     signal: options.signal,
@@ -37,7 +37,7 @@ export async function executeRecipeStepsInBrowser(options: {
   return executeWorkflowSteps({
     steps: options.steps,
     initialInputs: options.initialInputs,
-    runLocal: runLocalToolJob,
+    runLocal: (domain, req, cb) => runLocalToolJob(domain, req, cb, options.signal),
     runCloud: (req, cb) => runCloudJobWithFallback(req, cb, undefined, options.signal),
     onProgress: options.onProgress,
     signal: options.signal,

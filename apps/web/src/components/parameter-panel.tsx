@@ -6,9 +6,15 @@ interface ParameterPanelProps {
   fields: ParameterField[];
   values: Record<string, unknown>;
   onChange: (key: string, value: unknown) => void;
+  idPrefix?: string;
 }
 
-export function ParameterPanel({ fields, values, onChange }: ParameterPanelProps) {
+export function ParameterPanel({
+  fields,
+  values,
+  onChange,
+  idPrefix = 'param',
+}: ParameterPanelProps) {
   if (fields.length === 0) {
     return (
       <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
@@ -21,19 +27,20 @@ export function ParameterPanel({ fields, values, onChange }: ParameterPanelProps
     <div className="space-y-4">
       {fields.map((field) => {
         const currentValue = values[field.key] ?? field.defaultValue;
+        const fieldId = `${idPrefix}-${field.key}`;
 
         if (field.type === 'select') {
           return (
             <div key={field.key} className="space-y-1.5">
               <label
-                htmlFor={`param-${field.key}`}
+                htmlFor={fieldId}
                 className="block text-xs font-medium"
                 style={{ color: 'var(--ink-secondary)' }}
               >
                 {field.label}
               </label>
               <select
-                id={`param-${field.key}`}
+                id={fieldId}
                 value={String(currentValue)}
                 onChange={(e) => onChange(field.key, e.target.value)}
                 className="min-h-[40px] w-full rounded-md border px-2.5 text-sm"
@@ -64,7 +71,7 @@ export function ParameterPanel({ fields, values, onChange }: ParameterPanelProps
             <div key={field.key} className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <label
-                  htmlFor={`param-${field.key}`}
+                  htmlFor={fieldId}
                   className="text-xs font-medium"
                   style={{ color: 'var(--ink-secondary)' }}
                 >
@@ -79,7 +86,7 @@ export function ParameterPanel({ fields, values, onChange }: ParameterPanelProps
                 </span>
               </div>
               <input
-                id={`param-${field.key}`}
+                id={fieldId}
                 type="range"
                 min={field.min}
                 max={field.max}
@@ -100,24 +107,32 @@ export function ParameterPanel({ fields, values, onChange }: ParameterPanelProps
         if (field.type === 'toggle') {
           const checked = Boolean(currentValue);
           return (
-            <label
-              key={field.key}
-              className="flex cursor-pointer items-center justify-between gap-3 rounded-md border px-3 py-2.5"
-              style={{
-                backgroundColor: 'var(--bg-canvas)',
-                borderColor: 'var(--border)',
-              }}
-            >
-              <span className="text-xs font-medium" style={{ color: 'var(--ink-primary)' }}>
-                {field.label}
-              </span>
-              <input
-                type="checkbox"
-                checked={checked}
-                onChange={(e) => onChange(field.key, e.target.checked)}
-                className="h-4 w-4 rounded accent-[var(--accent)]"
-              />
-            </label>
+            <div key={field.key} className="space-y-1.5">
+              <label
+                htmlFor={fieldId}
+                className="flex cursor-pointer items-center justify-between gap-3 rounded-md border px-3 py-2.5"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border)',
+                }}
+              >
+                <span className="text-xs font-medium" style={{ color: 'var(--ink-primary)' }}>
+                  {field.label}
+                </span>
+                <input
+                  id={fieldId}
+                  type="checkbox"
+                  checked={checked}
+                  onChange={(e) => onChange(field.key, e.target.checked)}
+                  className="h-4 w-4 rounded accent-[var(--accent)]"
+                />
+              </label>
+              {field.description && (
+                <p className="text-xs leading-relaxed" style={{ color: 'var(--ink-muted)' }}>
+                  {field.description}
+                </p>
+              )}
+            </div>
           );
         }
 
@@ -125,14 +140,14 @@ export function ParameterPanel({ fields, values, onChange }: ParameterPanelProps
           return (
             <div key={field.key} className="space-y-1.5">
               <label
-                htmlFor={`param-${field.key}`}
+                htmlFor={fieldId}
                 className="block text-xs font-medium"
                 style={{ color: 'var(--ink-secondary)' }}
               >
                 {field.label}
               </label>
               <textarea
-                id={`param-${field.key}`}
+                id={fieldId}
                 rows={field.rows ?? 4}
                 value={String(currentValue ?? '')}
                 placeholder={field.placeholder}
@@ -156,14 +171,14 @@ export function ParameterPanel({ fields, values, onChange }: ParameterPanelProps
         return (
           <div key={field.key} className="space-y-1.5">
             <label
-              htmlFor={`param-${field.key}`}
+              htmlFor={fieldId}
               className="block text-xs font-medium"
               style={{ color: 'var(--ink-secondary)' }}
             >
               {field.label}
             </label>
             <input
-              id={`param-${field.key}`}
+              id={fieldId}
               type="text"
               value={String(currentValue ?? '')}
               placeholder={field.placeholder}

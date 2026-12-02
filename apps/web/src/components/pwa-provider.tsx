@@ -8,7 +8,7 @@ import { PipeProvider } from '@/lib/pipe-store';
 
 export function PwaProvider({ children }: { children: ReactNode }) {
   return (
-    <SerwistProvider swUrl="/serwist/sw.js">
+    <SerwistProvider swUrl="/serwist/sw.js" reloadOnOnline={false}>
       <PipeProvider>
         <AppShell>{children}</AppShell>
         <CommandPalette />

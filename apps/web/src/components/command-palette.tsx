@@ -4,13 +4,56 @@ import { defaultRegistry } from '@purna/core';
 import { Command } from 'cmdk';
 import { ArrowRight, Search, X } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { usePipeStore } from '@/lib/pipe-store';
 
 function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('');
   const router = useRouter();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const tools = defaultRegistry.search(query);
+
+  useEffect(() => {
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    return () => {
+      const prev = previousFocusRef.current;
+      if (prev && typeof prev.focus === 'function' && prev.isConnected) {
+        prev.focus();
+      }
+    };
+  }, []);
+
+  const handleDialogKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      onClose();
+      return;
+    }
+    if (event.key !== 'Tab' || !dialogRef.current) return;
+
+    const focusables = Array.from(
+      dialogRef.current.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+
+    if (focusables.length === 0) return;
+    const first = focusables[0]!;
+    const last = focusables[focusables.length - 1]!;
+    const active = document.activeElement;
+
+    if (event.shiftKey) {
+      if (active === first || !dialogRef.current.contains(active)) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (active === last || !dialogRef.current.contains(active)) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
 
   const navigateToTool = (id: string) => {
     onClose();
@@ -22,11 +65,13 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
       className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-20 sm:pt-28"
       style={{ backgroundColor: 'rgba(14, 16, 18, 0.45)' }}
       onClick={onClose}
+      onKeyDown={handleDialogKeyDown}
       role="dialog"
       aria-modal="true"
       aria-label="Search tools"
     >
       <div
+        ref={dialogRef}
         className="w-full max-w-xl overflow-hidden rounded-lg border"
         style={{
           backgroundColor: 'var(--bg-surface)',
@@ -40,7 +85,7 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
             className="flex items-center gap-2.5 border-b px-3.5 py-2.5"
             style={{ borderColor: 'var(--border)' }}
           >
-            <Search className="h-4 w-4 shrink-0" style={{ color: 'var(--ink-muted)' }} />
+            <Search className="h-4 w-4 shrink-0" style={{ color: 'var(--ink-muted)' }} aria-hidden="true" />
             <Command.Input
               autoFocus
               value={query}
@@ -56,7 +101,7 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
               style={{ color: 'var(--ink-muted)' }}
               aria-label="Close search"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
 
@@ -96,6 +141,7 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
                     <ArrowRight
                       className="h-4 w-4 shrink-0"
                       style={{ color: 'var(--ink-muted)' }}
+                      aria-hidden="true"
                     />
                   </Command.Item>
                 ))}

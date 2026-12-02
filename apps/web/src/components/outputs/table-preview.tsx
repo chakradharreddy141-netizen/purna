@@ -39,7 +39,13 @@ export function TablePreview({ data }: { data: TablePreviewData }) {
         </div>
       ) : (
         <div className="max-h-[420px] overflow-auto">
-          <table className="w-full border-collapse text-left text-xs">
+          <table
+            className="w-full border-collapse text-left text-xs"
+            aria-label={
+              data.summaryText ??
+              `Data table preview with ${data.columns.length} column(s) and ${data.totalRowCount} row(s)`
+            }
+          >
             <thead>
               <tr
                 className="sticky top-0 border-b"
@@ -48,6 +54,7 @@ export function TablePreview({ data }: { data: TablePreviewData }) {
                 {data.columns.map((col) => (
                   <th
                     key={col}
+                    scope="col"
                     className="whitespace-nowrap px-3.5 py-2 font-mono font-medium"
                     style={{ color: 'var(--ink-secondary)' }}
                   >

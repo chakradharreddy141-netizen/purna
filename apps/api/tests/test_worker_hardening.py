@@ -33,6 +33,7 @@ from workers.shared.sandbox import (
     DEFAULT_MAX_COMPRESSION_RATIO,
     run_safe_cli,
     safe_extract_7z,
+    safe_extract_tar,
     safe_extract_zip,
     validate_magic_mime,
 )
@@ -789,3 +790,195 @@ def test_safe_extract_7z_wipes_dest_when_actual_bytes_exceed_limit_despite_lying
     with pytest.raises(ValueError, match="security limit"):
         safe_extract_7z(dummy_7z, dest_dir, max_total_bytes=256)
     assert not dest_dir.exists()
+
+
+def test_egress_proxy_connection_cap_and_idle_timeout() -> None:
+    proxy = _load_egress_proxy_module()
+    assert proxy.DEFAULT_MAX_CONNECTIONS == 64
+    assert proxy.DEFAULT_IDLE_TIMEOUT == 120.0
+
+    async def _run() -> None:
+        async def _backend(br: asyncio.StreamReader, bw: asyncio.StreamWriter) -> None:
+            try:
+                while chunk := await br.read(1024):
+                    bw.write(chunk)
+                    await bw.drain()
+            except OSError:
+                pass
+            finally:
+                if not bw.is_closing():
+                    bw.close()
+
+        backend_srv = await asyncio.start_server(_backend, "127.0.0.1", 0)
+        backend_port = backend_srv.sockets[0].getsockname()[1]
+        proxy_srv = await proxy.start_proxy_server(
+            "127.0.0.1",
+            0,
+            allowed_host="127.0.0.1",
+            allowed_port=backend_port,
+            allow_internal=True,
+            max_connections=1,
+            idle_timeout=0.3,
+        )
+        proxy_port = proxy_srv.sockets[0].getsockname()[1]
+
+        async def _open_tunnel():
+            r, w = await asyncio.open_connection("127.0.0.1", proxy_port)
+            w.write(f"CONNECT 127.0.0.1:{backend_port} HTTP/1.1\r\nHost: 127.0.0.1:{backend_port}\r\n\r\n".encode())
+            await w.drain()
+            status = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), timeout=2.0)
+            assert status.startswith(b"HTTP/1.1 200")
+            return r, w
+
+        try:
+            # 1. Connection cap: 2nd concurrent connection gets 503 until 1st closes, then recovers
+            r1, w1 = await _open_tunnel()
+            r2, w2 = await asyncio.open_connection("127.0.0.1", proxy_port)
+            w2.write(f"CONNECT 127.0.0.1:{backend_port} HTTP/1.1\r\nHost: 127.0.0.1:{backend_port}\r\n\r\n".encode())
+            await w2.drain()
+            resp2 = await asyncio.wait_for(r2.read(1024), timeout=2.0)
+            assert resp2.startswith(b"HTTP/1.1 503 Service Unavailable")
+            w2.close()
+
+            # Keep connection 1 active past 0.3s via periodic chunks (0.12s * 4 = 0.48s)
+            for idx in range(4):
+                await asyncio.sleep(0.12)
+                w1.write(f"beat-{idx}".encode())
+                await w1.drain()
+                assert await asyncio.wait_for(r1.readexactly(6), timeout=2.0) == f"beat-{idx}".encode()
+
+            # Let connection 1 go idle > 0.3s and verify proxy terminates it
+            await asyncio.sleep(0.5)
+            eof = await asyncio.wait_for(r1.read(1024), timeout=2.0)
+            assert eof == b""
+            w1.close()
+
+            # Once slot frees, a fresh tunnel connects with 200
+            r3, w3 = await _open_tunnel()
+            w3.write(b"ok")
+            await w3.drain()
+            assert await asyncio.wait_for(r3.readexactly(2), timeout=2.0) == b"ok"
+            w3.close()
+        finally:
+            proxy_srv.close()
+            await proxy_srv.wait_closed()
+            backend_srv.close()
+            await backend_srv.wait_closed()
+
+    asyncio.run(_run())
+
+
+def test_encrypted_zip_and_tar_extract_in_process_and_no_encrypted_7z_cli_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tarfile
+    import pyzipper
+
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/7z")
+
+    def _forbid_cli(*_a, **_kw):
+        raise AssertionError("CLI must not be invoked for ZIP/TAR extraction or encrypted create-7z fallback")
+
+    monkeypatch.setattr(docs_tasks, "run_safe_cli", _forbid_cli)
+
+    # 1. AES-256 encrypted ZIP extraction runs 100% in-process
+    aes_zip = tmp_path / "in_0_aes.zip"
+    aes_secret = "AesSecretPass!2026"
+    with pyzipper.AESZipFile(aes_zip, "w", compression=pyzipper.ZIP_DEFLATED, encryption=pyzipper.WZ_AES) as zf:
+        zf.setpassword(aes_secret.encode("utf-8"))
+        zf.writestr("docs/hello.txt", b"aes-protected-payload")
+
+    out_dir_zip = tmp_path / "out_zip"
+    out_dir_zip.mkdir()
+    res_zip = docs_tasks._handle_archive_pro_7z(
+        [(aes_zip, {"filename": "aes.zip", "mime": "application/zip"})],
+        {"action": "extract", "password": aes_secret},
+        out_dir_zip,
+        lambda *_a: None,
+    )
+    with zipfile.ZipFile(res_zip["localPath"], "r") as zout:
+        assert zout.read("docs/hello.txt") == b"aes-protected-payload"
+
+    # Wrong password raises ValueError without echoing the secret
+    bad_pw = "WrongSecretValue99"
+    with pytest.raises(ValueError) as exc_zip:
+        safe_extract_zip(aes_zip, tmp_path / "bad_aes_out", password=bad_pw)
+    assert bad_pw not in str(exc_zip.value)
+
+    # 2. TAR.GZ extraction runs in-process and enforces symlink/traversal/byte limits
+    tgz_path = tmp_path / "in_0_bundle.tar.gz"
+    src_file = tmp_path / "note.txt"
+    src_file.write_bytes(b"tar-payload")
+    with tarfile.open(tgz_path, "w:gz") as tf:
+        tf.add(src_file, arcname="folder/note.txt")
+
+    out_dir_tar = tmp_path / "out_tar"
+    out_dir_tar.mkdir()
+    res_tar = docs_tasks._handle_archive_pro_7z(
+        [(tgz_path, {"filename": "bundle.tar.gz", "mime": "application/x-tar"})],
+        {"action": "extract"},
+        out_dir_tar,
+        lambda *_a: None,
+    )
+    with zipfile.ZipFile(res_tar["localPath"], "r") as zout:
+        assert zout.read("folder/note.txt") == b"tar-payload"
+
+    evil_tar = tmp_path / "evil.tar"
+    with tarfile.open(evil_tar, "w") as tf:
+        info = tarfile.TarInfo("sym")
+        info.type = tarfile.SYMTYPE
+        info.linkname = "/etc/passwd"
+        tf.addfile(info)
+    with pytest.raises(ValueError, match="Symbolic links"):
+        safe_extract_tar(evil_tar, tmp_path / "out_evil_tar")
+    assert not (tmp_path / "out_evil_tar").exists()
+
+    # 3. create-7z with password refuses CLI fallback when py7zr raises ArchiveError
+    class Failing7z:
+        def __init__(self, *_a, **_kw) -> None:
+            raise py7zr.exceptions.ArchiveError("simulated encoder failure")
+
+    monkeypatch.setattr(docs_tasks.py7zr, "SevenZipFile", Failing7z)
+    out_dir_fail = tmp_path / "out_fail_7z"
+    out_dir_fail.mkdir()
+    with pytest.raises(RuntimeError, match="CLI fallback is disabled"):
+        docs_tasks._handle_archive_pro_7z(
+            [(src_file, {"filename": "note.txt", "mime": "text/plain"})],
+            {"action": "create-7z", "archiveName": "fail.7z", "password": "MustNotLeakToPs!"},
+            out_dir_fail,
+            lambda *_a: None,
+        )
+
+
+def test_configure_bucket_ttl_sets_cors_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    ttl_path = _REPO_ROOT / "infra" / "scripts" / "configure_bucket_ttl.py"
+    spec = importlib.util.spec_from_file_location("configure_bucket_ttl", ttl_path)
+    assert spec is not None and spec.loader is not None
+    ttl_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ttl_mod)
+
+    cors_calls: list[dict] = []
+
+    class FakeS3Client:
+        def head_bucket(self, **_kw):
+            return {}
+
+        def put_bucket_lifecycle_configuration(self, **_kw):
+            return {}
+
+        def put_bucket_cors(self, **kw):
+            cors_calls.append(kw)
+
+    monkeypatch.setenv("S3_ACCESS_KEY_ID", "test-key")
+    monkeypatch.setenv("S3_SECRET_ACCESS_KEY", "test-secret")
+    monkeypatch.setenv("S3_BUCKET", "purna-test")
+    monkeypatch.setenv("S3_CORS_ORIGINS", "https://purna-phi.vercel.app, https://custom.example.com")
+    monkeypatch.setattr(ttl_mod.boto3, "client", lambda *_a, **_kw: FakeS3Client())
+
+    ttl_mod.configure_bucket()
+    assert len(cors_calls) == 1
+    assert cors_calls[0]["Bucket"] == "purna-test"
+    rule = cors_calls[0]["CORSConfiguration"]["CORSRules"][0]
+    assert rule["AllowedOrigins"] == ["https://purna-phi.vercel.app", "https://custom.example.com"]
+    assert rule["AllowedMethods"] == ["GET", "PUT", "HEAD"]
+    assert rule["ExposeHeaders"] == ["ETag"]

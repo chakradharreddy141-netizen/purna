@@ -65,6 +65,33 @@ def configure_bucket() -> None:
         "3600s strict deletion enforced by Purna TTL janitor)."
     )
 
+    cors_origins: list[str] = []
+    for env_name in ("S3_CORS_ORIGINS", "CORS_ORIGINS"):
+        cors_origins = [origin.strip() for origin in os.getenv(env_name, "").split(",") if origin.strip()]
+        if cors_origins:
+            break
+
+    if cors_origins:
+        cors_config = {
+            "CORSRules": [
+                {
+                    "AllowedOrigins": cors_origins,
+                    "AllowedMethods": ["GET", "PUT", "HEAD"],
+                    "AllowedHeaders": ["*"],
+                    "ExposeHeaders": ["ETag"],
+                    "MaxAgeSeconds": 3600,
+                }
+            ]
+        }
+        try:
+            client.put_bucket_cors(Bucket=bucket, CORSConfiguration=cors_config)
+            print(f"Configured bucket '{bucket}' CORS policy for {len(cors_origins)} origin(s).")
+        except ClientError as exc:
+            print(
+                f"Warning: could not configure CORS policy on bucket '{bucket}': {exc}",
+                file=sys.stderr,
+            )
+
 
 if __name__ == "__main__":
     configure_bucket()

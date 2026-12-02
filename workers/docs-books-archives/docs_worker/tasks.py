@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import tarfile
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from workers.shared.sandbox import (
     _resolve_safe_member_path,
     run_safe_cli,
     safe_extract_7z,
+    safe_extract_tar,
     safe_extract_zip,
     sanitize_filename,
     validate_zip_archive,
@@ -422,7 +424,7 @@ def _extract_with_7z_cli(
     cwd: Path,
 ) -> None:
     if zipfile.is_zipfile(src_path):
-        validate_zip_archive(src_path, extract_dir)
+        validate_zip_archive(src_path, extract_dir, password=password or None)
     _validate_7z_cli_listing(seven_z, src_path, extract_dir, password or None, cwd)
     cmd = [seven_z, "x", "-y", f"-o{extract_dir}"]
     cmd.append(f"-p{password}" if password else "-p-")
@@ -443,9 +445,15 @@ def _handle_archive_pro_7z(
         src_path, meta = inputs[0]
         extract_dir = out_dir / "extracted"
         extract_dir.mkdir(parents=True, exist_ok=True)
-        if zipfile.is_zipfile(src_path) and not password:
-            safe_extract_zip(src_path, extract_dir)
-        elif meta["mime"] == "application/x-7z-compressed" or src_path.suffix.lower() == ".7z":
+        if zipfile.is_zipfile(src_path) or meta.get("mime") == "application/zip" or src_path.suffix.lower() == ".zip":
+            safe_extract_zip(src_path, extract_dir, password=password or None)
+        elif (
+            tarfile.is_tarfile(src_path)
+            or meta.get("mime") == "application/x-tar"
+            or src_path.name.lower().endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz"))
+        ):
+            safe_extract_tar(src_path, extract_dir)
+        elif meta.get("mime") == "application/x-7z-compressed" or src_path.suffix.lower() == ".7z":
             try:
                 safe_extract_7z(src_path, extract_dir, password=password or None)
             except (py7zr.exceptions.UnsupportedCompressionMethodError, NotImplementedError):
@@ -499,21 +507,27 @@ def _handle_archive_pro_7z(
         entries.append({"path": name, "size": fp.stat().st_size, "compressedSize": 0, "isDirectory": False})
 
     try:
-        with py7zr.SevenZipFile(out_7z, mode="w", password=password or None) as zf:
+        with py7zr.SevenZipFile(
+            out_7z,
+            mode="w",
+            password=password or None,
+            header_encryption=bool(password),
+        ) as zf:
             for fp, name in staged_inputs:
                 zf.write(fp, arcname=name)
-    except (py7zr.exceptions.ArchiveError, NotImplementedError):
+    except (py7zr.exceptions.ArchiveError, NotImplementedError) as exc:
+        out_7z.unlink(missing_ok=True)
+        if password:
+            raise RuntimeError(
+                "Encrypted .7z archive creation failed in-process; CLI fallback is disabled when a password is set."
+            ) from exc
         if not seven_z:
             raise
-        out_7z.unlink(missing_ok=True)
         staged = out_dir.parent / "stage"
         staged.mkdir(parents=True, exist_ok=True)
         for fp, name in staged_inputs:
             shutil.copyfile(fp, staged / name)
-        cmd = [seven_z, "a", "-t7z", "-mx=5", "-y"]
-        if password:
-            cmd.extend([f"-p{password}", "-mhe=on"])
-        cmd.extend([str(out_7z), "."])
+        cmd = [seven_z, "a", "-t7z", "-mx=5", "-y", "-p-", str(out_7z), "."]
         run_safe_cli(cmd, cwd=staged, timeout_sec=180)
 
     return {

@@ -8,6 +8,9 @@ import os
 import socket
 from urllib.parse import urlsplit
 
+DEFAULT_MAX_CONNECTIONS = 64
+DEFAULT_IDLE_TIMEOUT = 120.0
+
 
 def parse_allowed_target(
     s3_endpoint: str | None = None,
@@ -118,16 +121,34 @@ def _parse_connect_authority(authority: str) -> tuple[str, int] | None:
     return (host, port) if 1 <= port <= 65535 else None
 
 
-async def _relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+async def _relay(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    idle_timeout: float = DEFAULT_IDLE_TIMEOUT,
+    last_activity: list[float] | None = None,
+) -> None:
+    loop = asyncio.get_running_loop()
+    if last_activity is None:
+        last_activity = [loop.time()]
+    remaining = idle_timeout
     try:
-        while chunk := await reader.read(65536):
+        while True:
+            try:
+                chunk = await asyncio.wait_for(reader.read(65536), timeout=remaining)
+            except asyncio.TimeoutError:
+                elapsed = loop.time() - last_activity[0]
+                if elapsed < idle_timeout:
+                    remaining = idle_timeout - elapsed
+                    continue
+                break
+            if not chunk:
+                break
+            last_activity[0] = loop.time()
+            remaining = idle_timeout
             writer.write(chunk)
             await writer.drain()
     except (OSError, asyncio.CancelledError):
         pass
-    finally:
-        if not writer.is_closing():
-            writer.close()
 
 
 async def handle_client(
@@ -136,8 +157,25 @@ async def handle_client(
     allowed_host: str,
     allowed_port: int,
     allow_internal: bool = False,
+    max_connections: int = DEFAULT_MAX_CONNECTIONS,
+    idle_timeout: float = DEFAULT_IDLE_TIMEOUT,
+    state: dict[str, int] | None = None,
 ) -> None:
     """Handle one proxy connection: permit only verified CONNECT to the configured S3 target."""
+    if state is None:
+        state = {"active": 0}
+    if state["active"] >= max_connections:
+        try:
+            writer.write(b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n")
+            await asyncio.wait_for(writer.drain(), timeout=2.0)
+        except (OSError, asyncio.TimeoutError, asyncio.CancelledError):
+            pass
+        finally:
+            if not writer.is_closing():
+                writer.close()
+        return
+
+    state["active"] += 1
     up_writer: asyncio.StreamWriter | None = None
     try:
         raw_line = await asyncio.wait_for(reader.readline(), timeout=10.0)
@@ -183,10 +221,24 @@ async def handle_client(
 
         writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         await writer.drain()
-        await asyncio.gather(_relay(reader, up_writer), _relay(up_reader, writer), return_exceptions=True)
+
+        loop = asyncio.get_running_loop()
+        last_activity = [loop.time()]
+        tasks = (
+            asyncio.create_task(_relay(reader, up_writer, idle_timeout=idle_timeout, last_activity=last_activity)),
+            asyncio.create_task(_relay(up_reader, writer, idle_timeout=idle_timeout, last_activity=last_activity)),
+        )
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
     except (OSError, asyncio.TimeoutError, asyncio.CancelledError, asyncio.LimitOverrunError, ValueError):
         pass
     finally:
+        state["active"] -= 1
         for w in (up_writer, writer):
             if w is not None and not w.is_closing():
                 w.close()
@@ -198,6 +250,8 @@ async def start_proxy_server(
     allowed_host: str | None = None,
     allowed_port: int | None = None,
     allow_internal: bool | None = None,
+    max_connections: int | None = None,
+    idle_timeout: float | None = None,
 ) -> asyncio.AbstractServer:
     """Bind the asyncio HTTP CONNECT proxy server."""
     if allowed_host is None or allowed_port is None:
@@ -206,8 +260,24 @@ async def start_proxy_server(
         allowed_port = allowed_port if allowed_port is not None else env_port
     if allow_internal is None:
         allow_internal = os.getenv("ALLOW_INTERNAL_EGRESS", "").strip().lower() in ("1", "true", "yes")
+    if max_connections is None:
+        raw_max = os.getenv("EGRESS_PROXY_MAX_CONNECTIONS", "").strip()
+        max_connections = int(raw_max) if raw_max else DEFAULT_MAX_CONNECTIONS
+    if idle_timeout is None:
+        raw_idle = os.getenv("EGRESS_PROXY_IDLE_TIMEOUT", "").strip()
+        idle_timeout = float(raw_idle) if raw_idle else DEFAULT_IDLE_TIMEOUT
+    state = {"active": 0}
     return await asyncio.start_server(
-        lambda r, w: handle_client(r, w, allowed_host, allowed_port, allow_internal),
+        lambda r, w: handle_client(
+            r,
+            w,
+            allowed_host,
+            allowed_port,
+            allow_internal=allow_internal,
+            max_connections=max_connections,
+            idle_timeout=idle_timeout,
+            state=state,
+        ),
         host,
         port,
     )

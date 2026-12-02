@@ -324,7 +324,7 @@ def _resolve_safe_member_path(dest_root: Path, member_name: str) -> Path:
 
     normalized = member_name.replace("\\", "/").lstrip("/")
     posix = PurePosixPath(normalized)
-    if not normalized or member_name.startswith(("/", "\\")):
+    if not normalized or not posix.parts or member_name.startswith(("/", "\\")):
         raise ValueError(f"Unsafe archive entry path rejected: {member_name}")
     if ":" in posix.parts[0] or any(part in ("..", "") for part in posix.parts):
         raise ValueError(f"Path traversal in archive entry rejected: {member_name}")
@@ -337,6 +337,7 @@ def _resolve_safe_member_path(dest_root: Path, member_name: str) -> Path:
 def validate_zip_archive(
     archive_path: Path,
     dest_dir: Path,
+    password: str | None = None,
     *,
     max_entries: int = DEFAULT_MAX_ARCHIVE_ENTRIES,
     max_total_bytes: int = DEFAULT_MAX_ARCHIVE_BYTES,
@@ -350,6 +351,8 @@ def validate_zip_archive(
     declared_total = 0
 
     with zipfile.ZipFile(archive_path, "r") as zf:
+        if password:
+            zf.setpassword(password.encode("utf-8"))
         infos = zf.infolist()
         if len(infos) > max_entries:
             raise ValueError(f"Archive exceeds maximum allowed entry count ({len(infos)} > {max_entries}).")
@@ -379,9 +382,39 @@ def validate_zip_archive(
     return planned
 
 
+def _extract_zip_entries(
+    zf,
+    planned: list[tuple[str, Path]],
+    pwd_bytes: bytes | None,
+    max_total_bytes: int,
+) -> list[Path]:
+    """Stream planned ZIP entries in 64 KiB chunks while enforcing max_total_bytes."""
+    extracted: list[Path] = []
+    total_written = 0
+    chunk_size = 64 * 1024
+
+    for member_name, target in planned:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(member_name, "r", pwd=pwd_bytes) as src, open(target, "wb") as dst:
+            while True:
+                chunk = src.read(chunk_size)
+                if not chunk:
+                    break
+                total_written += len(chunk)
+                if total_written > max_total_bytes:
+                    raise ValueError(
+                        f"Archive decompressed stream exceeded security limit ({max_total_bytes} bytes)."
+                    )
+                dst.write(chunk)
+        extracted.append(target)
+
+    return extracted
+
+
 def safe_extract_zip(
     archive_path: Path,
     dest_dir: Path,
+    password: str | None = None,
     *,
     max_entries: int = DEFAULT_MAX_ARCHIVE_ENTRIES,
     max_total_bytes: int = DEFAULT_MAX_ARCHIVE_BYTES,
@@ -389,37 +422,126 @@ def safe_extract_zip(
 ) -> list[Path]:
     """Extract a ZIP archive safely while bounding both declared metadata and actual streamed bytes."""
     import zipfile
+    import zlib
 
     dest_root = dest_dir.resolve()
     dest_root.mkdir(parents=True, exist_ok=True)
-    planned = validate_zip_archive(
-        archive_path,
-        dest_root,
-        max_entries=max_entries,
-        max_total_bytes=max_total_bytes,
-        max_ratio=max_ratio,
-    )
+    try:
+        planned = validate_zip_archive(
+            archive_path,
+            dest_root,
+            password=password,
+            max_entries=max_entries,
+            max_total_bytes=max_total_bytes,
+            max_ratio=max_ratio,
+        )
+    except zipfile.BadZipFile:
+        shutil.rmtree(dest_root, ignore_errors=True)
+        raise ValueError("Invalid ZIP password or corrupted encrypted archive.") from None
 
+    pwd_bytes = password.encode("utf-8") if password else None
+
+    try:
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            return _extract_zip_entries(zf, planned, pwd_bytes, max_total_bytes)
+    except NotImplementedError:
+        pass
+    except RuntimeError as exc:
+        msg = str(exc).lower()
+        if not ("unsupported" in msg or "compression" in msg or ("encrypt" in msg and "password" not in msg)):
+            shutil.rmtree(dest_root, ignore_errors=True)
+            raise ValueError("Invalid ZIP password or corrupted encrypted archive.") from None
+    except (zipfile.BadZipFile, zlib.error):
+        shutil.rmtree(dest_root, ignore_errors=True)
+        raise ValueError("Invalid ZIP password or corrupted encrypted archive.") from None
+    except Exception:
+        shutil.rmtree(dest_root, ignore_errors=True)
+        raise
+
+    import pyzipper
+
+    shutil.rmtree(dest_root, ignore_errors=True)
+    dest_root.mkdir(parents=True, exist_ok=True)
+    try:
+        with pyzipper.AESZipFile(archive_path, "r") as azf:
+            return _extract_zip_entries(azf, planned, pwd_bytes, max_total_bytes)
+    except (RuntimeError, pyzipper.BadZipFile, zipfile.BadZipFile, zlib.error):
+        shutil.rmtree(dest_root, ignore_errors=True)
+        raise ValueError("Invalid ZIP password or corrupted encrypted archive.") from None
+    except Exception:
+        shutil.rmtree(dest_root, ignore_errors=True)
+        raise
+
+
+def safe_extract_tar(
+    archive_path: Path,
+    dest_dir: Path,
+    *,
+    max_entries: int = DEFAULT_MAX_ARCHIVE_ENTRIES,
+    max_total_bytes: int = DEFAULT_MAX_ARCHIVE_BYTES,
+) -> list[Path]:
+    """Inspect and extract a TAR archive in-process while blocking links, special files, traversal, and bombs."""
+    import tarfile
+
+    dest_root = dest_dir.resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
     extracted: list[Path] = []
+    planned: list[tuple[tarfile.TarInfo, Path]] = []
+    declared_total = 0
     total_written = 0
     chunk_size = 64 * 1024
 
-    with zipfile.ZipFile(archive_path, "r") as zf:
-        for member_name, target in planned:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(member_name, "r") as src, open(target, "wb") as dst:
-                while True:
-                    chunk = src.read(chunk_size)
-                    if not chunk:
-                        break
-                    total_written += len(chunk)
-                    if total_written > max_total_bytes:
-                        raise ValueError(
-                            f"Archive decompressed stream exceeded security limit ({max_total_bytes} bytes)."
-                        )
-                    dst.write(chunk)
-            extracted.append(target)
+    try:
+        with tarfile.open(archive_path, "r:*") as tf:
+            members = tf.getmembers()
+            if len(members) > max_entries:
+                raise ValueError(
+                    f"Archive exceeds maximum allowed entry count ({len(members)} > {max_entries})."
+                )
 
+            for member in members:
+                if member.issym():
+                    raise ValueError(f"Symbolic links inside archives are not permitted: {member.name}")
+                if member.islnk():
+                    raise ValueError(f"Hard links inside archives are not permitted: {member.name}")
+                if not (member.isfile() or member.isdir()):
+                    raise ValueError(f"Special file types inside archives are not permitted: {member.name}")
+                if member.isdir():
+                    clean_name = member.name.rstrip("/\\")
+                    if clean_name and clean_name != ".":
+                        _resolve_safe_member_path(dest_root, clean_name)
+                    continue
+
+                target = _resolve_safe_member_path(dest_root, member.name)
+                declared_total += max(0, int(member.size))
+                if declared_total > max_total_bytes:
+                    raise ValueError(
+                        f"Archive uncompressed size exceeds security limit ({max_total_bytes} bytes)."
+                    )
+                planned.append((member, target))
+
+            for member, target in planned:
+                src = tf.extractfile(member)
+                if src is None:
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with src, open(target, "wb") as dst:
+                    while True:
+                        chunk = src.read(chunk_size)
+                        if not chunk:
+                            break
+                        total_written += len(chunk)
+                        if total_written > max_total_bytes:
+                            raise ValueError(
+                                f"Archive decompressed stream exceeded security limit ({max_total_bytes} bytes)."
+                            )
+                        dst.write(chunk)
+                extracted.append(target)
+    except Exception:
+        shutil.rmtree(dest_root, ignore_errors=True)
+        raise
+
+    verify_extracted_tree(dest_root, max_total_bytes)
     return extracted
 
 
@@ -455,7 +577,12 @@ def safe_extract_7z(
     planned: list[Path] = []
     declared_total = 0
 
-    with py7zr.SevenZipFile(archive_path, mode="r", password=password or None) as zf:
+    with py7zr.SevenZipFile(
+        archive_path,
+        mode="r",
+        password=password or None,
+        max_extract_size=max_total_bytes,
+    ) as zf:
         infos = zf.list()
         if len(infos) > max_entries:
             raise ValueError(f"Archive exceeds maximum allowed entry count ({len(infos)} > {max_entries}).")

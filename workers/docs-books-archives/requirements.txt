@@ -1,7 +1,7 @@
 celery[redis]>=5.4.0
 redis>=5.2.0
 boto3>=1.35.0
-pydantic>=2.9.0
+pydantic>=2.14.4
 pymupdf>=1.24.10
 pdf2docx>=0.5.8
 polars>=1.12.0

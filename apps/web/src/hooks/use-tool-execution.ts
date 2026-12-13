@@ -1,4 +1,5 @@
 'use client';
+import { useLocalOnly } from '@/lib/processing-mode';
 
 import {
   CLOUD_TOOL_QUEUES,
@@ -163,7 +164,8 @@ export function useToolExecution({
     [tool, totalBytes, forceLocalOverride, telemetry],
   );
 
-  const hasCloudBackend = Boolean(CLOUD_TOOL_QUEUES[tool.id]);
+  const localOnly = useLocalOnly();
+  const hasCloudBackend = !localOnly && Boolean(CLOUD_TOOL_QUEUES[tool.id]);
   const executionRoute = useMemo(
     () =>
       resolveExecutionRoute({
@@ -184,7 +186,9 @@ export function useToolExecution({
 
   const privacyStatus = useMemo(
     () =>
-      resolveWorkspacePrivacyStatus({
+      localOnly && executionRoute === 'cloud'
+        ? { mode: 'local' as const, label: 'Local only - requires a browser alternative' }
+        : resolveWorkspacePrivacyStatus({
         tool,
         executionRoute,
         forceLocalOverride,
@@ -194,6 +198,7 @@ export function useToolExecution({
       }),
     [
       tool,
+      localOnly,
       executionRoute,
       forceLocalOverride,
       guardrailDecision.canOverrideLocally,
@@ -237,8 +242,8 @@ export function useToolExecution({
           stage: 'reading',
           percent: 5,
           message:
-            executionRoute === 'cloud'
-              ? 'Uploading for cloud processing'
+            executionRoute === 'cloud' && !localOnly
+              ? 'Preparing cloud processing'
               : 'Preparing file',
         });
       }
@@ -320,7 +325,7 @@ export function useToolExecution({
         }
       }
     },
-    [buildWorkerInputs, executionRoute, onCompleted, params, tool.domain, tool.id, tool.inputSlots.min, tool.name],
+    [buildWorkerInputs, localOnly, executionRoute, onCompleted, params, tool.domain, tool.id, tool.inputSlots.min, tool.name],
   );
 
   const handleRun = useCallback(

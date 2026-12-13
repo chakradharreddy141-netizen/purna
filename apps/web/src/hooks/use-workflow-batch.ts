@@ -368,7 +368,8 @@ export function useWorkflowBatch() {
           onProgress: (upd) => setBatchProgress(upd),
           signal: controller.signal,
         });
-        results.push(res.finalArtifact);
+        results.push(...res.finalOutputs);
+        setBatchOutputs([...results]);
       }
       setBatchOutputs(results);
     } catch (err) {

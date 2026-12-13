@@ -134,6 +134,7 @@ export function OmniBox() {
   const [pipeRunning, setPipeRunning] = useState(false);
   const [pipeProgress, setPipeProgress] = useState<PipelineProgressUpdate | null>(null);
   const [pipeOutputs, setPipeOutput] = useState<WorkerOutputArtifact[]>([]);
+  const [pipeNotice, setPipeNotice] = useState<string | null>(null);
   const [pipeError, setPipeError] = useState<string | null>(null);
 
   const primaryMime = staged[0]?.detected.mime ?? '';
@@ -163,6 +164,7 @@ export function OmniBox() {
     conversion.current = controller;
     setPipeRunning(true);
     setPipeError(null);
+    setPipeNotice(null);
     setPipeOutput([]);
     try {
       const result = await executeMultiHopPathInBrowser({
@@ -179,7 +181,12 @@ export function OmniBox() {
       });
       setPipeOutput(result.finalOutputs);
     } catch (err) {
-      setPipeError((err as Error).message || 'Quick conversion could not finish.');
+      const msg = err instanceof Error ? err.message : '';
+      if (controller.signal.aborted || msg.toLowerCase().includes('cancelled')) {
+        setPipeNotice('Conversion cancelled');
+      } else {
+        setPipeError(msg || 'Quick conversion could not finish.');
+      }
     } finally {
       conversion.current = null;
       setPipeRunning(false);
@@ -454,6 +461,7 @@ export function OmniBox() {
                     onChange={(e) => {
                       setTargetMime(e.target.value);
                       setPipeOutput([]);
+                      setPipeNotice(null);
                       setPipeError(null);
                     }}
                     className="min-h-[40px] flex-1 rounded-md border px-3 text-xs"
@@ -523,6 +531,12 @@ export function OmniBox() {
                       <div className="h-full" style={{ width: `${pipeProgress.overallPercent}%`, backgroundColor: 'var(--accent)' }} />
                     </div>
                   </div>
+                )}
+
+                {pipeNotice && (
+                  <p role="status" className="text-xs" style={{ color: 'var(--ink-secondary)' }}>
+                    {pipeNotice}
+                  </p>
                 )}
 
                 {pipeError && (

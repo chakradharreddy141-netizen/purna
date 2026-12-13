@@ -27,7 +27,9 @@ export interface PipelineProgressUpdate {
 }
 
 export interface PipelineExecutionResult {
+  /** First final file, retained for single-output callers. */
   finalArtifact: WorkerOutputArtifact;
+  finalOutputs: WorkerOutputArtifact[];
   stepOutputs: WorkerOutputArtifact[];
   durationMs: number;
 }
@@ -64,6 +66,7 @@ export async function executeWorkflowSteps(options: {
 
   const started = performance.now();
   let currentInputs = options.initialInputs;
+  let finalOutputs: WorkerOutputArtifact[] = [];
   const stepOutputs: WorkerOutputArtifact[] = [];
 
   for (let i = 0; i < options.steps.length; i += 1) {
@@ -124,24 +127,27 @@ export async function executeWorkflowSteps(options: {
       ? await options.runCloud!(req, emitStepProgress)
       : await options.runLocal(tool.domain, req, emitStepProgress);
 
-    const out = result.outputs[0];
-    if (!out) {
+    if (options.signal?.aborted) throw new Error('Workflow execution was cancelled.');
+    finalOutputs = result.outputs;
+    if (!finalOutputs.length) {
       throw new Error(`Step "${tool.name}" completed without returning an output artifact.`);
     }
-
-    stepOutputs.push(out);
-    currentInputs = [
-      {
-        id: out.id,
-        name: out.filename,
-        mime: out.mime,
-        bytes: out.bytes,
-      },
-    ];
+    stepOutputs.push(...finalOutputs);
+    currentInputs = finalOutputs.map(({ id, filename, mime, bytes, opfsPath }) => ({
+      id, name: filename, mime, bytes, opfsPath,
+    }));
+    const next = options.steps[i + 1];
+    if (next) {
+      const target = defaultRegistry.getById(next.toolId);
+      if (target && (currentInputs.length < target.inputSlots.min || currentInputs.length > target.inputSlots.max)) {
+        throw new Error(`${target.name} accepts ${target.inputSlots.min} to ${target.inputSlots.max} files. The previous step returned ${currentInputs.length}.`);
+      }
+    }
   }
 
   return {
-    finalArtifact: stepOutputs[stepOutputs.length - 1]!,
+    finalArtifact: finalOutputs[0]!,
+    finalOutputs,
     stepOutputs,
     durationMs: Math.round(performance.now() - started),
   };

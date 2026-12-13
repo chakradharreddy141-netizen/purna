@@ -27,6 +27,52 @@ function isBetterState(candidate: QueueState, incumbent: QueueState | undefined)
   return candidate.hops.length < incumbent.hops.length;
 }
 
+// A stable min-heap preserves insertion order for equal routes.
+class Frontier {
+  private entries: Array<QueueState & { order: number }> = [];
+  private nextOrder = 0;
+
+  get size() { return this.entries.length; }
+
+  private before(a: number, b: number): boolean {
+    const x = this.entries[a]!;
+    const y = this.entries[b]!;
+    return isBetterState(x, y) || (!isBetterState(y, x) && x.order < y.order);
+  }
+
+  private swap(a: number, b: number) {
+    const entries = this.entries;
+    [entries[a], entries[b]] = [entries[b]!, entries[a]!];
+  }
+
+  push(state: QueueState) {
+    let child = this.size;
+    this.entries.push(Object.assign(state, { order: this.nextOrder++ }));
+    while (child > 0) {
+      const parent = (child - 1) >> 1;
+      if (!this.before(child, parent)) break;
+      this.swap(parent, child);
+      child = parent;
+    }
+  }
+
+  pop(): QueueState {
+    const first = this.entries[0]!;
+    const last = this.entries.pop()!;
+    if (!this.size) return first;
+    this.entries[0] = last;
+    let parent = 0;
+    while (parent * 2 + 1 < this.size) {
+      let child = parent * 2 + 1;
+      if (child + 1 < this.size && this.before(child + 1, child)) child++;
+      if (!this.before(child, parent)) break;
+      this.swap(parent, child);
+      parent = child;
+    }
+    return first;
+  }
+}
+
 export class ConversionGraph {
   private readonly adjacency = new Map<string, ConversionEdge[]>();
 
@@ -37,6 +83,9 @@ export class ConversionGraph {
   }
 
   addEdge(edge: ConversionEdge): void {
+    if (edge.weight != null && (!Number.isFinite(edge.weight) || edge.weight < 0)) {
+      throw new RangeError('Conversion weights must be finite and non-negative.');
+    }
     const from = edge.fromMime.toLowerCase();
     const to = edge.toMime.toLowerCase();
     const list = this.adjacency.get(from) ?? [];
@@ -92,15 +141,11 @@ export class ConversionGraph {
     const startState: QueueState = { node: start, cost: 0, cloudCount: 0, hops: [] };
     best.set(start, startState);
 
-    const frontier: QueueState[] = [startState];
+    const frontier = new Frontier();
+    frontier.push(startState);
 
-    while (frontier.length > 0) {
-      frontier.sort((a, b) => {
-        if (a.cost !== b.cost) return a.cost - b.cost;
-        if (a.cloudCount !== b.cloudCount) return a.cloudCount - b.cloudCount;
-        return a.hops.length - b.hops.length;
-      });
-      const current = frontier.shift()!;
+    while (frontier.size) {
+      const current = frontier.pop();
       const incumbent = best.get(current.node);
       if (incumbent && current !== incumbent && !isBetterState(current, incumbent)) {
         continue;

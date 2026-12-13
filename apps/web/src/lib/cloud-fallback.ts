@@ -1,4 +1,5 @@
 'use client';
+import { localOnlyEnabled } from './processing-mode';
 
 import {
   defaultRegistry,
@@ -221,7 +222,7 @@ async function runBrowserFallbackForCloudTool(
       return {
         ...xlsxRes,
         usedBrowserFallback: true,
-        fallbackNotice: 'Processed locally via browser PDF text extractor and SheetJS (cloud API unconfigured).',
+        fallbackNotice: 'Processed locally via browser PDF text extractor and SheetJS.',
       };
     }
 
@@ -241,7 +242,7 @@ async function runBrowserFallbackForCloudTool(
     return {
       ...docxRes,
       usedBrowserFallback: true,
-      fallbackNotice: 'Processed locally via browser PDF layout extractor and DOCX builder (cloud API unconfigured).',
+      fallbackNotice: 'Processed locally via browser PDF layout extractor and DOCX builder.',
     };
   }
 
@@ -410,7 +411,7 @@ async function runBrowserFallbackForCloudTool(
     return {
       ...res,
       usedBrowserFallback: true,
-      fallbackNotice: 'Processed locally via browser WebAssembly engine (cloud API unconfigured).',
+      fallbackNotice: 'Processed locally via browser WebAssembly engine.',
     };
   }
 
@@ -427,7 +428,8 @@ export async function runCloudJobWithFallback(
     throw new JobCancelledError();
   }
 
-  if (isCloudApiConfigured()) {
+  const localOnly = localOnlyEnabled();
+  if (!localOnly && isCloudApiConfigured()) {
     try {
       return await runCloudToolJob(request, onProgress, onRemoteJobId, signal);
     } catch (error) {
@@ -442,6 +444,9 @@ export async function runCloudJobWithFallback(
     return fallback;
   }
 
+  if (localOnly) {
+    throw new Error('No on-device option is available. Local only is enabled. No file was uploaded.');
+  }
   throw new Error(
     `This operation (${request.toolId}) requires the Purna FastAPI + Docker cloud API. Deploy infra/docker-compose.prod.yml and set NEXT_PUBLIC_API_URL to enable it across devices.`,
   );

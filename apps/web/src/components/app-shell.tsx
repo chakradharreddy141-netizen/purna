@@ -1,4 +1,5 @@
 'use client';
+import { useLocalOnly, setLocalOnly } from '@/lib/processing-mode';
 
 import { GitMerge, Moon, Search, Sun } from 'lucide-react';
 import Link from 'next/link';
@@ -6,6 +7,7 @@ import type { ReactNode } from 'react';
 import { usePipeStore } from '@/lib/pipe-store';
 
 export function AppShell({ children }: { children: ReactNode }) {
+  const localOnly = useLocalOnly();
   const { theme, toggleTheme, setCommandOpen } = usePipeStore();
 
   return (
@@ -133,6 +135,15 @@ export function AppShell({ children }: { children: ReactNode }) {
               )}
             </button>
           </div>
+        </div>
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 pb-2 text-xs sm:px-6">
+          <span role="status" style={{ color: 'var(--ink-muted)' }}>
+            {localOnly ? 'New conversions stay on this device.' : 'Cloud tools can upload files for processing.'}
+          </span>
+          <label className="flex min-h-8 shrink-0 cursor-pointer items-center gap-2 font-medium">
+            <input type="checkbox" checked={localOnly} onChange={e => setLocalOnly(e.target.checked)} />
+            Local only
+          </label>
         </div>
       </header>
 

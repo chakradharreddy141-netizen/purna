@@ -1,4 +1,5 @@
 'use client';
+import { useLocalOnly } from '@/lib/processing-mode';
 
 import {
   defaultConversionGraph,
@@ -126,10 +127,13 @@ export function OmniBox() {
   const [filterText, setFilterText] = useState('');
   const [showAllSpecialized, setShowAllSpecialized] = useState(false);
   const [targetMime, setTargetMime] = useState('');
-  const [allowCloudHops, setAllowCloudHops] = useState(true);
+  const localOnly = useLocalOnly();
+  const [cloudHops, setAllowCloudHops] = useState(false);
+  const allowCloudHops = !localOnly && cloudHops;
+  const conversion = useRef<AbortController | null>(null);
   const [pipeRunning, setPipeRunning] = useState(false);
   const [pipeProgress, setPipeProgress] = useState<PipelineProgressUpdate | null>(null);
-  const [pipeOutput, setPipeOutput] = useState<WorkerOutputArtifact | null>(null);
+  const [pipeOutputs, setPipeOutput] = useState<WorkerOutputArtifact[]>([]);
   const [pipeError, setPipeError] = useState<string | null>(null);
 
   const primaryMime = staged[0]?.detected.mime ?? '';
@@ -154,12 +158,16 @@ export function OmniBox() {
 
   const runQuickConvert = async () => {
     if (!resolvedPath || staged.length === 0) return;
+    if (conversion.current) return;
+    const controller = new AbortController();
+    conversion.current = controller;
     setPipeRunning(true);
     setPipeError(null);
-    setPipeOutput(null);
+    setPipeOutput([]);
     try {
       const result = await executeMultiHopPathInBrowser({
         path: resolvedPath,
+        signal: controller.signal,
         initialInputs: staged.map((s) => ({
           id: s.id,
           name: s.name,
@@ -169,10 +177,11 @@ export function OmniBox() {
         })),
         onProgress: (upd) => setPipeProgress(upd),
       });
-      setPipeOutput(result.finalArtifact);
+      setPipeOutput(result.finalOutputs);
     } catch (err) {
       setPipeError((err as Error).message || 'Quick conversion could not finish.');
     } finally {
+      conversion.current = null;
       setPipeRunning(false);
       setPipeProgress(null);
     }
@@ -257,10 +266,10 @@ export function OmniBox() {
             Drop a file. Pick an operation.
           </h1>
           <p className="text-sm leading-relaxed sm:text-base" style={{ color: 'var(--ink-secondary)' }}>
-            Everything runs privately on your device. Drop any file to convert, edit, or organize it in seconds.
+            Convert, edit or organize files on your device. Optional cloud tools are labelled before you run them.
           </p>
         </div>
-        <PrivacyBadge status={{ mode: 'local', label: 'Processed locally on your device' }} />
+        <PrivacyBadge status={{ mode: 'local', label: 'File detection runs on this device' }} />
       </section>
 
       {/* Drop-First Omni-Box */}
@@ -430,7 +439,7 @@ export function OmniBox() {
                   <label className="inline-flex items-center gap-2 text-xs" style={{ color: 'var(--ink-secondary)' }}>
                     <input
                       type="checkbox"
-                      checked={allowCloudHops}
+                      disabled={localOnly} checked={allowCloudHops}
                       onChange={(e) => setAllowCloudHops(e.target.checked)}
                       className="accent-[var(--accent)]"
                     />
@@ -444,7 +453,7 @@ export function OmniBox() {
                     value={effectiveTargetMime}
                     onChange={(e) => {
                       setTargetMime(e.target.value);
-                      setPipeOutput(null);
+                      setPipeOutput([]);
                       setPipeError(null);
                     }}
                     className="min-h-[40px] flex-1 rounded-md border px-3 text-xs"
@@ -473,6 +482,10 @@ export function OmniBox() {
                   </button>
                 </div>
 
+                {pipeRunning && (
+                  <button type="button" className="rounded border px-3 py-2 text-xs"
+                    onClick={() => conversion.current?.abort()}>Cancel conversion</button>
+                )}
                 {resolvedPath && (
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px]" data-testid="omnibox-hop-chain">
                     {resolvedPath.hops.map((hop, idx) => (
@@ -518,9 +531,9 @@ export function OmniBox() {
                   </p>
                 )}
 
-                {pipeOutput && (
+                {pipeOutputs.map((pipeOutput, index) => (
                   <div
-                    data-testid="omnibox-convert-output"
+                    key={index} data-testid="omnibox-convert-output"
                     className="flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs"
                     style={{ backgroundColor: 'var(--bg-muted)', borderColor: 'var(--border)' }}
                   >
@@ -541,7 +554,7 @@ export function OmniBox() {
                       <span>Download output</span>
                     </button>
                   </div>
-                )}
+                ))}
               </div>
             )}
           </div>

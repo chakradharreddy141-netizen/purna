@@ -210,13 +210,7 @@ export async function runCli(argv: string[]): Promise<number> {
       runLocal,
     });
 
-    const maybeFinalOutputs = (result as { finalOutputs?: WorkerOutputArtifact[] }).finalOutputs;
-    const artifactsToWrite =
-      Array.isArray(maybeFinalOutputs) && maybeFinalOutputs.length > 0
-        ? maybeFinalOutputs
-        : result.stepOutputs.length > 0
-          ? result.stepOutputs
-          : [result.finalArtifact];
+    const artifactsToWrite = result.finalOutputs;
     const used = new Set<string>();
     const writtenOutputs = artifactsToWrite.map((art) => writeArtifactToDir(art, outDir, used));
     const finalWritten = writtenOutputs[writtenOutputs.length - 1]!;

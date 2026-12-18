@@ -1,30 +1,27 @@
 'use client';
+import { QuickConversion } from '@/components/quick-conversion';
+import { savePin, usePinnedConversion, type FormatPair } from '@/lib/pinned-conversion';
 import { useLocalOnly } from '@/lib/processing-mode';
 
 import {
-  defaultConversionGraph,
   defaultRegistry,
-  formatMimeLabel,
   resolvePrivacyStatus,
   resolveToolTier,
-  type PipelineProgressUpdate,
   type ToolConfig,
   type ToolDomain,
-  type WorkerOutputArtifact,
 } from '@purna/core';
-import { AlertTriangle, ArrowRight, ChevronDown, Clock, Download, FileUp, Play, Search, Trash2, Upload } from 'lucide-react';
+import { AlertTriangle, ArrowRight, ChevronDown, Clock, FileUp, Pin, Search, Trash2, Upload } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { PrivacyBadge } from '@/components/privacy-badge';
-import { executeMultiHopPathInBrowser } from '@/lib/pipeline-executor';
 import {
   fileToStagedItem,
   usePipeStore,
   type StagedInputItem,
 } from '@/lib/pipe-store';
 import { formatDomainLabel, formatMimeChip, handleTabListKeyDown, useDropZoneDrag } from '@/lib/ui-a11y';
-import { downloadArtifact, formatBytes } from '@/lib/worker-client';
+import { formatBytes } from '@/lib/worker-client';
 
 const DOMAIN_FILTERS: Array<{ id: 'all' | ToolDomain; label: string }> = [
   { id: 'all', label: 'All' },
@@ -121,97 +118,43 @@ export function OmniBox() {
   const router = useRouter();
   const { stageForTool, recentToolIds, recordRecentTool } = usePipeStore();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const repeatRef = useRef<HTMLInputElement | null>(null);
   const [staged, setStaged] = useState<StagedInputItem[]>([]);
   const [readingFiles, setReadingFiles] = useState(false);
   const [selectedDomain, setSelectedDomain] = useState<'all' | ToolDomain>('all');
   const [filterText, setFilterText] = useState('');
   const [showAllSpecialized, setShowAllSpecialized] = useState(false);
-  const [targetMime, setTargetMime] = useState('');
   const localOnly = useLocalOnly();
-  const [cloudHops, setAllowCloudHops] = useState(false);
-  const allowCloudHops = !localOnly && cloudHops;
-  const conversion = useRef<AbortController | null>(null);
-  const [pipeRunning, setPipeRunning] = useState(false);
-  const [pipeProgress, setPipeProgress] = useState<PipelineProgressUpdate | null>(null);
-  const [pipeOutputs, setPipeOutput] = useState<WorkerOutputArtifact[]>([]);
-  const [pipeNotice, setPipeNotice] = useState<string | null>(null);
-  const [pipeError, setPipeError] = useState<string | null>(null);
+  const pinned = usePinnedConversion();
+  const [pinError, setPinError] = useState(false);
+  const [lastConversion, setLastConversion] = useState<FormatPair | null>(null);
+  const [fileError, setFileError] = useState(false);
+  const readRequest = useRef(0);
 
-  const primaryMime = staged[0]?.detected.mime ?? '';
-  const reachableTargets = useMemo(() => {
-    if (!primaryMime) return [];
-    return defaultConversionGraph.getReachableTargets(primaryMime, {
-      executableOnly: true,
-      allowCloud: allowCloudHops,
-    });
-  }, [primaryMime, allowCloudHops]);
-
-  const effectiveTargetMime =
-    targetMime && reachableTargets.includes(targetMime) ? targetMime : (reachableTargets[0] ?? '');
-
-  const resolvedPath = useMemo(() => {
-    if (!primaryMime || !effectiveTargetMime) return null;
-    return defaultConversionGraph.findShortestPath(primaryMime, effectiveTargetMime, {
-      executableOnly: true,
-      allowCloud: allowCloudHops,
-    });
-  }, [primaryMime, effectiveTargetMime, allowCloudHops]);
-
-  const runQuickConvert = async () => {
-    if (!resolvedPath || staged.length === 0) return;
-    if (conversion.current) return;
-    const controller = new AbortController();
-    conversion.current = controller;
-    setPipeRunning(true);
-    setPipeError(null);
-    setPipeNotice(null);
-    setPipeOutput([]);
-    try {
-      const result = await executeMultiHopPathInBrowser({
-        path: resolvedPath,
-        signal: controller.signal,
-        initialInputs: staged.map((s) => ({
-          id: s.id,
-          name: s.name,
-          mime: s.detected.mime,
-          bytes: s.bytes,
-          rawText: s.rawText,
-        })),
-        onProgress: (upd) => setPipeProgress(upd),
-      });
-      setPipeOutput(result.finalOutputs);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (controller.signal.aborted || msg.toLowerCase().includes('cancelled')) {
-        setPipeNotice('Conversion cancelled');
-      } else {
-        setPipeError(msg || 'Quick conversion could not finish.');
-      }
-    } finally {
-      conversion.current = null;
-      setPipeRunning(false);
-      setPipeProgress(null);
-    }
-  };
-
-  const handleFiles = useCallback(async (fileList: FileList | null) => {
+  const handleFiles = useCallback(async (fileList: FileList | null, replace = false) => {
     if (!fileList || fileList.length === 0) return;
+    const request = ++readRequest.current;
+    setFileError(false);
     setReadingFiles(true);
     try {
       const items = await Promise.all(
         Array.from(fileList).map((file) => fileToStagedItem(file, 'upload')),
       );
-      setStaged((prev) => [...prev, ...items]);
+      if (request === readRequest.current) {
+        setStaged((prev) => replace ? items : [...prev, ...items]);
+      }
+    } catch {
+      if (request === readRequest.current) setFileError(true);
     } finally {
-      setReadingFiles(false);
+      if (request === readRequest.current) setReadingFiles(false);
     }
   }, []);
 
   const handleDroppedFiles = useCallback(
     (files: FileList | null) => {
-      void handleFiles(files);
+      if (!readingFiles) void handleFiles(files);
     },
-    [handleFiles],
+    [handleFiles, readingFiles],
   );
   const { dragging, onDragEnter, onDragOver, onDragLeave, onDrop } = useDropZoneDrag(handleDroppedFiles);
 
@@ -294,6 +237,7 @@ export function OmniBox() {
       >
         <input
           ref={inputRef}
+          disabled={readingFiles}
           type="file"
           multiple
           className="sr-only"
@@ -301,6 +245,16 @@ export function OmniBox() {
           onChange={(e) => {
             void handleFiles(e.target.files);
             e.target.value = '';
+          }}
+        />
+        <input
+          ref={repeatRef}
+          type="file"
+          multiple
+          hidden
+          onChange={(event) => {
+            void handleFiles(event.target.files, true);
+            event.target.value = '';
           }}
         />
 
@@ -331,16 +285,22 @@ export function OmniBox() {
           <div className="flex w-full items-center gap-2 sm:w-auto">
             <button
               type="button"
+              disabled={readingFiles}
               onClick={() => inputRef.current?.click()}
               className="btn-primary inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-md px-4 text-sm font-medium whitespace-nowrap sm:flex-none"
             >
               <Upload className="h-4 w-4 shrink-0" />
-              <span>Select files</span>
+              <span>{staged.length ? 'Add files' : 'Select files'}</span>
             </button>
             {staged.length > 0 && (
               <button
                 type="button"
-                onClick={() => setStaged([])}
+                onClick={() => {
+                  readRequest.current++;
+                  setReadingFiles(false);
+                  setFileError(false);
+                  setStaged([]);
+                }}
                 className="inline-flex min-h-[44px] items-center justify-center rounded-md border px-3 text-sm whitespace-nowrap transition-colors hover:bg-[var(--bg-muted)]"
                 style={{
                   borderColor: 'var(--border)',
@@ -353,12 +313,43 @@ export function OmniBox() {
           </div>
         </div>
 
+        {!staged.length && pinned && (
+          <div data-testid="pinned-conversion"
+            className="flex flex-wrap items-center justify-between gap-x-3 border-t px-5 py-2 sm:px-7"
+            style={{ borderColor: 'var(--border)', backgroundColor: 'var(--status-local-bg)' }}>
+            <button
+              type="button"
+              disabled={readingFiles}
+              onClick={() => {
+                setLastConversion(pinned);
+                inputRef.current?.click();
+              }}
+              className="inline-flex min-h-11 flex-wrap items-center gap-2 text-sm font-medium"
+            >
+              <Pin className="h-4 w-4" aria-hidden />
+              <span>{formatMimeChip(pinned.from)} → {formatMimeChip(pinned.to)}</span>
+              <span className="text-xs" style={{ color: 'var(--ink-secondary)' }}>Choose files</span>
+            </button>
+            <button type="button" className="min-h-11 px-1 text-xs font-medium underline underline-offset-4"
+              onClick={() => setPinError(!savePin(null))}>Unpin</button>
+          </div>
+        )}
+        {pinError && (
+          <p role="alert" className="px-5 py-2 text-xs sm:px-7" style={{ color: 'var(--status-danger-ink)' }}>
+            Couldn’t update this shortcut. Check browser storage permissions.
+          </p>
+        )}
+        {fileError && (
+          <p role="alert" className="px-5 pb-4 text-sm sm:px-7" style={{ color: 'var(--status-danger-ink)' }}>
+            Couldn’t read the selected files. Check that they’re available on this device and try again.
+          </p>
+        )}
         {staged.length > 0 && (
           <div
             className="border-t px-5 py-4 sm:px-7"
             style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-muted)' }}
           >
-            <div className="mb-2.5 flex items-center justify-between">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
               <span className="text-xs font-medium" style={{ color: 'var(--ink-secondary)' }}>
                 Detected inputs ({staged.length})
               </span>
@@ -368,7 +359,7 @@ export function OmniBox() {
               </span>
             </div>
 
-            <div className="grid gap-2">
+            <div className="grid grid-cols-1 gap-2">
               {staged.map((item) => (
                 <div
                   key={item.id}
@@ -380,7 +371,7 @@ export function OmniBox() {
                 >
                   <div className="min-w-0 flex flex-wrap items-center gap-2">
                     <span
-                      className="truncate text-sm font-medium"
+                      className="min-w-0 max-w-full truncate text-sm font-medium"
                       style={{ color: 'var(--ink-primary)' }}
                     >
                       {item.name}
@@ -417,7 +408,7 @@ export function OmniBox() {
                   <button
                     type="button"
                     onClick={() => removeItem(item.id)}
-                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-muted)] sm:h-9 sm:w-9"
+                    className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-muted)]"
                     style={{ color: 'var(--ink-muted)' }}
                     aria-label={`Remove ${item.name}`}
                   >
@@ -427,150 +418,17 @@ export function OmniBox() {
               ))}
             </div>
 
-            {reachableTargets.length > 0 && (
-              <div
-                data-testid="omnibox-convert-panel"
-                className="mt-4 rounded-md border p-4 space-y-3"
-                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="space-y-0.5">
-                    <p className="text-xs font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                      Quick format conversion
-                    </p>
-                    <p className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                      Convert cleanly from {formatMimeChip(primaryMime)} without opening a separate tool
-                    </p>
-                  </div>
-
-                  <label className="inline-flex items-center gap-2 text-xs" style={{ color: 'var(--ink-secondary)' }}>
-                    <input
-                      type="checkbox"
-                      disabled={localOnly} checked={allowCloudHops}
-                      onChange={(e) => setAllowCloudHops(e.target.checked)}
-                      className="accent-[var(--accent)]"
-                    />
-                    <span>Allow cloud formats</span>
-                  </label>
-                </div>
-
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                  <select
-                    aria-label="Target conversion format"
-                    value={effectiveTargetMime}
-                    onChange={(e) => {
-                      setTargetMime(e.target.value);
-                      setPipeOutput([]);
-                      setPipeNotice(null);
-                      setPipeError(null);
-                    }}
-                    className="min-h-[40px] flex-1 rounded-md border px-3 text-xs"
-                    style={{
-                      backgroundColor: 'var(--bg-canvas)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--ink-primary)',
-                    }}
-                  >
-                    {reachableTargets.map((mime) => (
-                      <option key={mime} value={mime}>
-                        {formatMimeLabel(mime)}
-                      </option>
-                    ))}
-                  </select>
-
-                  <button
-                    type="button"
-                    data-testid="omnibox-convert-btn"
-                    disabled={pipeRunning || !resolvedPath}
-                    onClick={() => void runQuickConvert()}
-                    className="btn-primary inline-flex min-h-[40px] items-center justify-center gap-2 rounded-md px-4 text-xs font-medium whitespace-nowrap"
-                  >
-                    <Play className="h-3.5 w-3.5" />
-                    <span>{pipeRunning ? 'Converting...' : 'Convert now'}</span>
-                  </button>
-                </div>
-
-                {pipeRunning && (
-                  <button type="button" className="rounded border px-3 py-2 text-xs"
-                    onClick={() => conversion.current?.abort()}>Cancel conversion</button>
-                )}
-                {resolvedPath && (
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]" data-testid="omnibox-hop-chain">
-                    {resolvedPath.hops.map((hop, idx) => (
-                      <span
-                        key={hop.id}
-                        className="inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono"
-                        style={{
-                          backgroundColor:
-                            hop.engineTarget === 'cloud-queue'
-                              ? 'var(--status-cloud-bg)'
-                              : 'var(--status-local-bg)',
-                          color:
-                            hop.engineTarget === 'cloud-queue'
-                              ? 'var(--status-cloud-ink)'
-                              : 'var(--status-local-ink)',
-                          borderColor: 'var(--border)',
-                        }}
-                      >
-                        <span>
-                          {idx + 1}. {hop.label}
-                          {hop.engineTarget === 'cloud-queue' ? ' · Cloud' : ''}
-                        </span>
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                {pipeRunning && pipeProgress && (
-                  <div className="space-y-1.5 text-xs">
-                    <div className="flex justify-between">
-                      <span style={{ color: 'var(--ink-secondary)' }}>{pipeProgress.message}</span>
-                      <span className="font-mono tabular-nums">{pipeProgress.overallPercent}%</span>
-                    </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-muted)' }}>
-                      <div className="h-full" style={{ width: `${pipeProgress.overallPercent}%`, backgroundColor: 'var(--accent)' }} />
-                    </div>
-                  </div>
-                )}
-
-                {pipeNotice && (
-                  <p role="status" className="text-xs" style={{ color: 'var(--ink-secondary)' }}>
-                    {pipeNotice}
-                  </p>
-                )}
-
-                {pipeError && (
-                  <p role="alert" className="text-xs" style={{ color: 'var(--status-danger-ink)' }}>
-                    {pipeError}
-                  </p>
-                )}
-
-                {pipeOutputs.map((pipeOutput, index) => (
-                  <div
-                    key={index} data-testid="omnibox-convert-output"
-                    className="flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs"
-                    style={{ backgroundColor: 'var(--bg-muted)', borderColor: 'var(--border)' }}
-                  >
-                    <span className="font-mono" style={{ color: 'var(--ink-primary)' }}>
-                      {pipeOutput.filename} ({pipeOutput.mime})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => downloadArtifact(pipeOutput)}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded border px-3 text-xs font-medium sm:min-h-[34px]"
-                      style={{
-                        backgroundColor: 'var(--bg-surface)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--ink-primary)',
-                      }}
-                    >
-                      <Download className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-                      <span>Download output</span>
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
+            <QuickConversion
+              key={`${localOnly}:${staged.map((item) => item.id).join(',')}`}
+              staged={staged}
+              localOnly={localOnly}
+              lastConversion={lastConversion?.from === staged[0]?.detected.mime ? lastConversion : pinned}
+              pinned={pinned}
+              onPin={(pair) => setPinError(!savePin(pair))}
+              onSuccess={setLastConversion}
+              readingFiles={readingFiles}
+              onRepeat={() => repeatRef.current?.click()}
+            />
           </div>
         )}
       </section>

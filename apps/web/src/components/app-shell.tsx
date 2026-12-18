@@ -102,7 +102,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             >
               <span className="inline-flex min-w-0 items-center gap-1.5">
                 <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="sm:hidden">Search</span>
+                <span className="max-[370px]:hidden sm:hidden">Search</span>
                 <span className="hidden truncate sm:inline">Search tools...</span>
               </span>
               <kbd

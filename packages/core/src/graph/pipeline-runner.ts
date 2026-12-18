@@ -1,5 +1,5 @@
 import { defaultRegistry } from '../registry/builtins';
-import { buildDefaultParams, type ToolDomain } from '../registry/schema';
+import { buildDefaultParams, type ToolConfig, type ToolDomain } from '../registry/schema';
 import type {
   WorkerInputPayload,
   WorkerOutputArtifact,
@@ -45,6 +45,19 @@ export type CloudExecutorFn = (
   onProgress?: (event: WorkerProgressEvent) => void,
 ) => Promise<WorkerToolResult>;
 
+/** Shared by the conversion preview and every workflow entry point. */
+export function inputCountError(
+  tool: Pick<ToolConfig, 'name' | 'inputSlots'>,
+  count: number,
+  fromPreviousStep = false,
+): string | null {
+  const { min, max } = tool.inputSlots;
+  if (count >= min && count <= max) return null;
+  const range = min === max ? (min === 1 ? '1 file' : `${min} files`) : `${min} to ${max} files`;
+  const source = fromPreviousStep ? 'The previous step returned' : 'You selected';
+  return `${tool.name} accepts ${range}. ${source} ${count}.`;
+}
+
 /**
  * Execute an ordered sequence of tools (from a Dijkstra ConversionPath or saved WorkflowRecipe)
  * forwarding each step's output artifact cleanly into the next step.
@@ -79,6 +92,9 @@ export async function executeWorkflowSteps(options: {
     if (!tool) {
       throw new Error(`Workflow step "${step.toolId}" references an unknown tool.`);
     }
+
+    const countError = inputCountError(tool, currentInputs.length, i > 0);
+    if (countError) throw new Error(countError);
 
     const mergedParams = {
       ...buildDefaultParams(tool),
@@ -136,13 +152,6 @@ export async function executeWorkflowSteps(options: {
     currentInputs = finalOutputs.map(({ id, filename, mime, bytes, opfsPath }) => ({
       id, name: filename, mime, bytes, opfsPath,
     }));
-    const next = options.steps[i + 1];
-    if (next) {
-      const target = defaultRegistry.getById(next.toolId);
-      if (target && (currentInputs.length < target.inputSlots.min || currentInputs.length > target.inputSlots.max)) {
-        throw new Error(`${target.name} accepts ${target.inputSlots.min} to ${target.inputSlots.max} files. The previous step returned ${currentInputs.length}.`);
-      }
-    }
   }
 
   return {

@@ -13,7 +13,7 @@ export function PrivacyBadge({ status, compact = false }: PrivacyBadgeProps) {
 
   return (
     <span
-      className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap"
+      className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 max-w-full text-xs font-medium"
       style={{
         backgroundColor: isLocal ? 'var(--status-local-bg)' : 'var(--status-cloud-bg)',
         color: isLocal ? 'var(--status-local-ink)' : 'var(--status-cloud-ink)',

@@ -67,6 +67,11 @@
   --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 
+/* Leave room for the sticky navigation and local-only controls on focus. */
+html {
+  scroll-padding-top: 7rem;
+}
+
 html,
 body {
   overflow-x: clip;

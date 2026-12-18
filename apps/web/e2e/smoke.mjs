@@ -134,6 +134,64 @@ try {
     }
     console.log(`[E2E] Home hydrated cleanly (${initialCards} tools -> ${filteredCards} PDF tools)`);
 
+    const oldViewport = page.viewport();
+    await page.setViewport({ width: 375, height: 812 });
+    const selectFormat = 'select[aria-label="Target conversion format"]';
+    const result = '[data-testid="omnibox-convert-output"]';
+    // Build a real PNG without a fixture file or network request.
+    const stagePng = (name) => page.evaluate(async (filename) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 32;
+      canvas.getContext('2d').fillRect(0, 0, 24, 24);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      const dt = new DataTransfer();
+      dt.items.add(new File([blob], filename, { type: 'image/png' }));
+      const input = document.querySelector('input[aria-label="Choose files to inspect"]');
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, name);
+    const longName = `${'example-'.repeat(16)}.png`;
+    await stagePng(longName);
+    await page.waitForSelector(selectFormat);
+    const remove = `button[aria-label="Remove ${longName}"]`;
+    if (!await page.$eval(remove, el => el.getBoundingClientRect().right <= window.innerWidth)) {
+      throw new Error('Long filename pushed Remove off the phone screen');
+    }
+    await page.select(selectFormat, 'image/webp');
+    await page.click('[data-testid="omnibox-convert-btn"]');
+    await page.waitForSelector(result);
+    const filename = await page.$eval(result, el => el.textContent || '');
+    if (!filename.includes('.webp')) throw new Error('Missing WebP download');
+    await page.click('[data-testid="omnibox-convert-panel"] button[aria-pressed="false"]');
+    await page.waitForSelector('[data-testid="omnibox-convert-panel"] button[aria-pressed="true"]');
+    await page.click(remove);
+    await page.waitForSelector(selectFormat, { hidden: true });
+    await stagePng('next.png');
+    await page.waitForSelector(selectFormat);
+    if ((await page.$eval(selectFormat, el => el.value)) !== 'image/webp' || await page.$(result)) {
+      throw new Error('Expected the last format and no stale download on a new input');
+    }
+    await page.reload({ waitUntil: 'networkidle0' });
+    await page.waitForSelector('[data-testid="pinned-conversion"]');
+    if (await page.$(result) || await page.$(selectFormat)) throw new Error('A pin restored a file');
+    await stagePng('return.png');
+    await page.waitForSelector(selectFormat);
+    if ((await page.$eval(selectFormat, el => el.value)) !== 'image/webp') {
+      throw new Error('Pinned format was forgotten after reload');
+    }
+    await page.click('header input[type="checkbox"]');
+    const cloudOptIn = '[data-testid="omnibox-convert-panel"] input[type="checkbox"]';
+    await page.waitForSelector(cloudOptIn);
+    await page.click(cloudOptIn);
+    await stagePng('third.png');
+    await page.waitForSelector('button[aria-label="Remove third.png"]');
+    if (await page.$eval(cloudOptIn, el => el.checked)) {
+      throw new Error('Cloud opt-in persisted across a file change');
+    }
+    await page.click('header input[type="checkbox"]');
+    if (oldViewport) await page.setViewport(oldViewport);
+    console.log('[E2E] Mobile WebP conversion, repeat, stale results and cloud opt-in reset verified');
+
     await page.goto(`${BASE_URL}/tools/data-formatter`, { waitUntil: 'networkidle0' });
     const pasteClicked = await page.evaluate(() => {
       const tabs = Array.from(document.querySelectorAll('[role="tablist"][aria-label="Input mode"] button[role="tab"]'));

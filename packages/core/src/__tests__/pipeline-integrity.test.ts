@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { executeWorkflowSteps } from '../graph/pipeline-runner';
 import { ConversionGraph } from '../graph/router';
 import type { WorkerOutputArtifact } from '../worker/protocol';
@@ -17,6 +17,23 @@ it('returns every final file and keeps the primary alias', async () => {
   expect(result.finalOutputs).toEqual(outputs);
   expect(result.finalArtifact).toBe(outputs[0]);
 });
+
+it.each([[1, false], [21, true]] as const)(
+  'rejects %i files before dispatching the first step (forceCloud=%s)',
+  async (count, forceCloud) => {
+    const runLocal = vi.fn();
+    const runCloud = vi.fn();
+    await expect(executeWorkflowSteps({
+      initialInputs: Array.from({ length: count }, (_, i) => ({
+        id: String(i), name: `${i}.pdf`, mime: 'application/pdf',
+      })),
+      steps: [{ toolId: 'pdf-merge', forceCloud }],
+      runLocal, runCloud,
+    })).rejects.toThrow(`accepts 2 to 20 files. You selected ${count}.`);
+    expect(runLocal).not.toHaveBeenCalled();
+    expect(runCloud).not.toHaveBeenCalled();
+  },
+);
 
 it('rejects incompatible fan-out instead of silently truncating', async () => {
   const outputs = Array.from({ length: 1000 }, (_, i) => file(String(i)));

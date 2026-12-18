@@ -55,7 +55,7 @@ export function ImageComparePreview({
         style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-muted)' }}
       >
         <span className="font-medium" style={{ color: 'var(--ink-secondary)' }}>
-          {isSingleImageOutput ? 'Before & After preview' : 'Processed preview'}
+          {isSingleImageOutput ? 'Image comparison' : 'Processed preview'}
         </span>
         <span className="font-mono tabular-nums" style={{ color: 'var(--ink-muted)' }}>
           {data.items.length} {data.items.length === 1 ? 'image' : 'images'}
@@ -65,7 +65,7 @@ export function ImageComparePreview({
       {urls.outUrl && urls.origUrl && (
         <div className="p-4 space-y-3 border-b" style={{ borderColor: 'var(--border)' }}>
           <div className="flex items-center justify-between text-xs" style={{ color: 'var(--ink-secondary)' }}>
-            <span>Before / After comparison</span>
+            <span>Original coverage</span>
             <span className="font-mono tabular-nums">{splitPct}% split</span>
           </div>
 
@@ -90,21 +90,25 @@ export function ImageComparePreview({
                 className="mx-auto block h-full w-full object-contain"
               />
             </div>
+            <span className="compare-label left-2">Original</span>
+            <span className="compare-label right-2">Result</span>
+            <span className="compare-grip" style={{ left: `${splitPct}%` }} aria-hidden>↔</span>
             <div
               className="pointer-events-none absolute inset-y-0 w-0.5"
               style={{ left: `${splitPct}%`, backgroundColor: 'var(--accent)' }}
             />
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={splitPct}
+              onChange={(e) => setSplitPct(Number(e.target.value))}
+              aria-label="Before and after comparison slider"
+              className="compare-range"
+              aria-valuetext={`${splitPct}% original, ${100 - splitPct}% result`}
+            />
           </div>
-
-          <input
-            type="range"
-            min={0}
-            max={100}
-            value={splitPct}
-            onChange={(e) => setSplitPct(Number(e.target.value))}
-            aria-label="Before and after comparison slider"
-            className="range-touch w-full accent-[var(--accent)]"
-          />
+          <p className="text-center text-xs" style={{ color: 'var(--ink-muted)' }}>Drag the divider or use the arrow keys.</p>
         </div>
       )}
 
@@ -131,7 +135,7 @@ export function ImageComparePreview({
           return (
             <div key={`${item.filename}-${idx}`} className="p-4 space-y-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-medium" style={{ color: 'var(--ink-primary)' }}>
+                <span className="min-w-0 break-all font-medium" style={{ color: 'var(--ink-primary)' }}>
                   {item.filename}
                 </span>
                 <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums" style={{ color: 'var(--ink-muted)' }}>

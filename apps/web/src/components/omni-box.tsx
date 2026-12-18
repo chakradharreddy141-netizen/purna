@@ -1,4 +1,5 @@
 'use client';
+import { FileArt } from '@/components/file-art';
 import { QuickConversion } from '@/components/quick-conversion';
 import { savePin, usePinnedConversion, type FormatPair } from '@/lib/pinned-conversion';
 import { useLocalOnly } from '@/lib/processing-mode';
@@ -10,7 +11,7 @@ import {
   type ToolConfig,
   type ToolDomain,
 } from '@purna/core';
-import { AlertTriangle, ArrowRight, ChevronDown, Clock, FileUp, Pin, Search, Trash2, Upload } from 'lucide-react';
+import { AlertTriangle, ArrowRight, ChevronDown, Clock, Pin, Search, Trash2, Upload } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useMemo, useRef, useState } from 'react';
@@ -210,25 +211,13 @@ export function OmniBox() {
 
   return (
     <div className="space-y-8">
-      <section className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div className="max-w-2xl space-y-2">
-          <h1 className="font-display text-3xl font-semibold tracking-tight sm:text-4xl">
-            Drop a file. Pick an operation.
-          </h1>
-          <p className="text-sm leading-relaxed sm:text-base" style={{ color: 'var(--ink-secondary)' }}>
-            Convert, edit or organize files on your device. Optional cloud tools are labelled before you run them.
-          </p>
-        </div>
-        <PrivacyBadge status={{ mode: 'local', label: 'File detection runs on this device' }} />
-      </section>
-
       {/* Drop-First Omni-Box */}
       <section
         onDragEnter={onDragEnter}
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
         onDrop={onDrop}
-        className="rounded-lg border transition-colors"
+        className={`drop-frame ${dragging ? 'dragging' : ''}`}
         style={{
           backgroundColor: dragging ? 'var(--accent-soft)' : 'var(--bg-surface)',
           borderColor: dragging ? 'var(--accent)' : 'var(--border)',
@@ -258,40 +247,28 @@ export function OmniBox() {
           }}
         />
 
-        <div className="flex flex-col items-start justify-between gap-4 p-5 sm:flex-row sm:items-center sm:p-7">
-          <div className="flex items-start gap-3.5">
-            <div
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border"
-              style={{
-                backgroundColor: 'var(--bg-muted)',
-                borderColor: 'var(--border)',
-                color: 'var(--accent)',
-              }}
-            >
-              <FileUp className="h-5 w-5" />
+        <div className={`drop-hero ${staged.length ? 'has-files' : ''}`}>
+          <div className="drop-copy">
+            <div className="drop-label">
+              <span className="size-2 rounded-full bg-[#aff1c5]" /> On-device file tools
             </div>
-            <div className="space-y-1">
-              <p className="text-sm font-medium" style={{ color: 'var(--ink-primary)' }}>
-                {readingFiles
-                  ? 'Reading files...'
-                  : 'Drag and drop files here, or browse from your device'}
-              </p>
-              <p className="font-mono text-xs" style={{ color: 'var(--ink-muted)' }}>
-                PDF, images, Word, Excel, ZIP, audio, video, and more
-              </p>
-            </div>
+            <h1 className="font-display">{staged.length ? 'Your files' : <>One place for <em>every file.</em></>}</h1>
+            <p>{readingFiles ? 'Reading your files…' : staged.length
+              ? 'Check the format below, then choose an action.'
+              : 'Drop files here to convert, compress or edit. Files stay on this device unless you choose a cloud tool.'}</p>
           </div>
-
-          <div className="flex w-full items-center gap-2 sm:w-auto">
-            <button
-              type="button"
-              disabled={readingFiles}
-              onClick={() => inputRef.current?.click()}
-              className="btn-primary inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-md px-4 text-sm font-medium whitespace-nowrap sm:flex-none"
-            >
-              <Upload className="h-4 w-4 shrink-0" />
-              <span>{staged.length ? 'Add files' : 'Select files'}</span>
+          {!staged.length && <FileArt />}
+          <div className="drop-actions">
+            <button type="button" disabled={readingFiles} onClick={() => inputRef.current?.click()}
+              className="select-files">
+              <Upload size={17} aria-hidden />
+              {staged.length ? 'Add files' : 'Select files'}
             </button>
+            {!staged.length && (
+              <Link href="/workflows#images" className="hero-workflow">
+                Resize a batch <ArrowRight size={16} aria-hidden />
+              </Link>
+            )}
             {staged.length > 0 && (
               <button
                 type="button"
@@ -301,11 +278,7 @@ export function OmniBox() {
                   setFileError(false);
                   setStaged([]);
                 }}
-                className="inline-flex min-h-[44px] items-center justify-center rounded-md border px-3 text-sm whitespace-nowrap transition-colors hover:bg-[var(--bg-muted)]"
-                style={{
-                  borderColor: 'var(--border)',
-                  color: 'var(--ink-secondary)',
-                }}
+                className="hero-workflow"
               >
                 Clear
               </button>
@@ -418,6 +391,15 @@ export function OmniBox() {
               ))}
             </div>
 
+            {staged.every(item => ['image/png', 'image/jpeg', 'image/webp', 'image/avif'].includes(item.detected.mime)) && (
+              <button type="button" className="batch-shortcut" disabled={readingFiles} onClick={() => {
+                stageForTool('image-batch', staged);
+                router.push('/workflows#images');
+              }}>
+                Resize and compare {staged.length > 1 ? 'these images' : 'this image'}
+                <ArrowRight size={16} aria-hidden />
+              </button>
+            )}
             <QuickConversion
               key={`${localOnly}:${staged.map((item) => item.id).join(',')}`}
               staged={staged}
@@ -469,7 +451,7 @@ export function OmniBox() {
         <div className="flex flex-col gap-3">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center justify-between gap-3">
-              <h2 className="font-display text-lg font-semibold">
+              <h2 className="font-display text-2xl font-semibold tracking-tight">
                 {staged.length > 0
                   ? 'Compatible tools for staged files'
                   : isDefaultAllCatalog && !showAllSpecialized

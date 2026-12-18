@@ -3,6 +3,7 @@ import { JetBrains_Mono, Plus_Jakarta_Sans, Space_Grotesk } from 'next/font/goog
 import type { ReactNode } from 'react';
 import { PwaProvider } from '@/components/pwa-provider';
 import './globals.css';
+import './workbench.css';
 
 const spaceGrotesk = Space_Grotesk({
   subsets: ['latin'],

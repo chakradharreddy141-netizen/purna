@@ -5,14 +5,15 @@ import {
   defaultRegistry,
   evaluateLocalGuardrail,
   type PipelineProgressUpdate,
-  type WorkerOutputArtifact,
   type WorkflowRecipe,
   type WorkflowStep,
 } from '@purna/core';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fileToStagedItem, type StagedInputItem } from '@/lib/pipe-store';
 import { executeRecipeStepsInBrowser } from '@/lib/pipeline-executor';
-import { isJobCancelledError, JobCancelledError } from '@/lib/worker-client';
+import { imageRecipe, type imagePresets, runBatch, type BatchRow } from '@/lib/batch-runner';
+import { usePipeStore } from '@/lib/pipe-store';
+import { localOnlyEnabled } from '@/lib/processing-mode';
 import {
   deleteWorkflowRecipe,
   exportRecipeAsJson,
@@ -88,7 +89,18 @@ export function useWorkflowBatch() {
   const [batchFiles, setBatchFiles] = useState<StagedInputItem[]>([]);
   const [batchRunning, setBatchRunning] = useState(false);
   const [batchProgress, setBatchProgress] = useState<PipelineProgressUpdate | null>(null);
-  const [batchOutputs, setBatchOutputs] = useState<WorkerOutputArtifact[]>([]);
+  const { peekStagedForTool, clearStagedForTool } = usePipeStore();
+  const [reading, setReading] = useState(false);
+  const [run, setRun] = useState<{
+    items: StagedInputItem[];
+    steps: WorkflowStep[];
+    rows: Record<string, BatchRow>;
+  } | null>(null);
+  const rows = run?.items === batchFiles && run.steps === draftSteps ? run.rows : {};
+  const batchOutputs = batchFiles.flatMap(item => {
+    const row = rows[item.id];
+    return row?.state === 'ready' ? row.files : [];
+  });
   const [batchError, setBatchError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -96,6 +108,21 @@ export function useWorkflowBatch() {
   const batchAbortRef = useRef<AbortController | null>(null);
   const allTools = useMemo(() => defaultRegistry.listAll(), []);
   const supabaseStatus = useMemo(() => getSupabaseSyncStatus(), []);
+
+  const choosePreset = useCallback((type: keyof typeof imagePresets) => {
+    const recipe = imageRecipe(type);
+    setSelectedId(null);
+    setDraftName(recipe.name);
+    setDraftDesc('');
+    setDraftSteps(recipe.steps);
+    setExpandedStepId(null);
+    setStatusMsg(null);
+    setBatchError(null);
+    setStatusError(null);
+    setRun(null);
+  }, []);
+
+  useEffect(() => () => { batchAbortRef.current?.abort(); }, []);
 
   const loadRecipes = useCallback(
     async (preferredSelectedId: string | null | undefined = selectedId) => {
@@ -132,6 +159,16 @@ export function useWorkflowBatch() {
       .then((list) => {
         if (!active) return;
         setRecipes(list);
+        if (window.location.hash === '#images') {
+          choosePreset('web');
+          const incoming = peekStagedForTool('image-batch');
+          if (incoming) {
+            setBatchFiles(incoming);
+            clearStagedForTool('image-batch');
+          }
+          window.history.replaceState(window.history.state, '', window.location.pathname);
+          return;
+        }
         if (list.length > 0) {
           const first = list[0]!;
           setSelectedId((prev) => prev ?? first.id);
@@ -148,7 +185,7 @@ export function useWorkflowBatch() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [peekStagedForTool, clearStagedForTool, choosePreset]);
 
   const selectRecipe = useCallback((recipe: WorkflowRecipe) => {
     setSelectedId(recipe.id);
@@ -156,18 +193,18 @@ export function useWorkflowBatch() {
     setDraftDesc(recipe.description);
     setDraftSteps(recipe.steps);
     setExpandedStepId(null);
-    setBatchOutputs([]);
+    setRun(null);
     setBatchError(null);
     setStatusError(null);
   }, []);
 
   const createNewDraft = useCallback(() => {
     setSelectedId(null);
-    setDraftName('New Automation Pipeline');
-    setDraftDesc('Custom multi-step batch pipeline');
+    setDraftName('New workflow');
+    setDraftDesc('');
     setDraftSteps([]);
     setExpandedStepId(null);
-    setBatchOutputs([]);
+    setRun(null);
     setBatchError(null);
     setStatusMsg(null);
     setStatusError(null);
@@ -228,7 +265,9 @@ export function useWorkflowBatch() {
       );
       setSelectedId(saved.id);
       await loadRecipes(saved.id);
-      setStatusMsg(`Saved "${saved.name}" cleanly to local IndexedDB.`);
+      const stored = (await listWorkflowRecipes()).some(item => item.id === saved.id && item.updatedAt === saved.updatedAt);
+      if (!stored) throw new Error('Browser storage unavailable. Export the workflow to keep your changes.');
+      setStatusMsg(`Saved “${saved.name}” on this device.`);
     } catch (err) {
       setStatusError((err as Error).message || 'Failed to save workflow recipe.');
     }
@@ -315,75 +354,88 @@ export function useWorkflowBatch() {
 
   const handleAddBatchFiles = useCallback(async (files: FileList | null) => {
     const picked = Array.from(files ?? []);
-    if (picked.length === 0) return;
-    try {
-      const items = await Promise.all(picked.map((f) => fileToStagedItem(f, 'upload')));
-      setBatchFiles((prev) => [...prev, ...items]);
-      setBatchError(null);
-    } catch (err) {
-      setBatchError((err as Error).message || 'Failed to read batch input file.');
+    if (!picked.length || batchAbortRef.current || reading) return;
+    const total = [...batchFiles, ...picked].reduce((sum, item) => sum + item.size, 0);
+    const limit = window.matchMedia('(pointer: coarse)').matches ? 50 : 200;
+    if (total > limit * 1024 ** 2 || batchFiles.length + picked.length > 50) {
+      setBatchError(`Split this batch into groups of up to 50 files and ${limit} MB.`);
+      return;
     }
-  }, []);
+    setReading(true);
+    try {
+      const items: StagedInputItem[] = [];
+      for (const file of picked) items.push(await fileToStagedItem(file, 'upload'));
+      setBatchFiles(prev => [...prev, ...items]);
+      setBatchError(null);
+      setRun(null);
+    } catch {
+      setBatchError('Could not read these files. Check that they are available on this device.');
+    } finally {
+      setReading(false);
+    }
+  }, [batchFiles, reading]);
 
   const removeBatchFile = useCallback((id: string) => {
-    setBatchFiles((prev) => prev.filter((item) => item.id !== id));
-  }, []);
+    if (batchAbortRef.current) return;
+    const items = batchFiles.filter(item => item.id !== id);
+    setBatchFiles(items);
+    setRun(prev => {
+      if (!prev || prev.items !== batchFiles || !items.length) return null;
+      const kept = { ...prev.rows };
+      delete kept[id];
+      return { ...prev, items, rows: kept };
+    });
+    setBatchError(null);
+  }, [batchFiles]);
 
-  const handleRunBatch = useCallback(async () => {
-    if (batchFiles.length === 0 || draftSteps.length === 0) return;
+  const handleRunBatch = async (retryId?: string) => {
+    if (batchAbortRef.current || reading || !batchFiles.length || !draftSteps.length) return;
+    const items = retryId ? batchFiles.filter(file => file.id === retryId) : batchFiles;
+    const limit = window.matchMedia('(pointer: coarse)').matches ? 50 : 200;
+    if (batchFiles.length > 50 || batchFiles.reduce((sum, f) => sum + f.size, 0) > limit * 1024 ** 2) {
+      setBatchError(`Split this batch into groups of up to 50 files and ${limit} MB.`);
+      return;
+    }
+    const cloud = draftSteps.some(step => defaultRegistry.getById(step.toolId)?.engineTarget === 'cloud-queue');
+    if (cloud && localOnlyEnabled()) {
+      setBatchError('This workflow includes a cloud step. Remove it to continue locally.');
+      return;
+    }
     const controller = new AbortController();
     batchAbortRef.current = controller;
     setBatchRunning(true);
     setBatchError(null);
     setStatusMsg(null);
-    setBatchOutputs([]);
-
+    setRun({ items: batchFiles, steps: draftSteps, rows: retryId ? rows : {} });
     try {
-      const results: WorkerOutputArtifact[] = [];
-      for (const item of batchFiles) {
-        if (controller.signal.aborted) {
-          throw new JobCancelledError('Batch workflow cancelled.');
-        }
-
+      await runBatch(items, controller.signal, async (item, index) => {
         const violation = validateBatchItemGuardrails(draftSteps, item);
-        if (violation) {
-          throw new Error(violation);
+        if (violation) throw new Error(violation);
+        const first = defaultRegistry.getById(draftSteps[0]!.toolId);
+        if (first?.domain === 'images' && first.id === 'image-resize' &&
+            !first.acceptedInputs.includes(item.detected.mime)) {
+          throw new Error('Choose a PNG, JPEG, WebP or AVIF image.');
         }
-
-        const res = await executeRecipeStepsInBrowser({
-          steps: draftSteps.map((s) => ({
-            toolId: s.toolId,
-            label: s.label,
-            params: s.params,
-          })),
-          initialInputs: [
-            {
-              id: item.id,
-              name: item.name,
-              mime: item.detected.mime,
-              bytes: item.bytes,
-              rawText: item.rawText,
-            },
-          ],
-          onProgress: (upd) => setBatchProgress(upd),
+        const result = await executeRecipeStepsInBrowser({
+          steps: draftSteps.map(({ toolId, label, params }) => ({ toolId, label, params })),
+          initialInputs: [{ id: item.id, name: item.name, mime: item.detected.mime,
+            bytes: item.bytes, rawText: item.rawText }],
+          onProgress: (update) => setBatchProgress({
+            ...update,
+            overallPercent: Math.round((index * 100 + update.overallPercent) / items.length),
+            message: `File ${index + 1} of ${items.length} · ${update.message}`,
+          }),
           signal: controller.signal,
         });
-        results.push(...res.finalOutputs);
-        setBatchOutputs([...results]);
-      }
-      setBatchOutputs(results);
-    } catch (err) {
-      if (isJobCancelledError(err) || controller.signal.aborted) {
-        setStatusMsg('Batch workflow run cancelled.');
-        return;
-      }
-      setBatchError((err as Error).message || 'Batch workflow execution failed.');
+        return result.finalOutputs;
+      }, (id, row) => setRun(prev => prev && ({ ...prev, rows: { ...prev.rows, [id]: row } })));
+      if (controller.signal.aborted) setStatusMsg('Cancelled. Completed files are still available.');
     } finally {
       batchAbortRef.current = null;
       setBatchRunning(false);
       setBatchProgress(null);
     }
-  }, [batchFiles, draftSteps]);
+  };
 
   const handleCancelBatch = useCallback(() => {
     batchAbortRef.current?.abort();
@@ -405,6 +457,9 @@ export function useWorkflowBatch() {
     batchRunning,
     batchProgress,
     batchOutputs,
+    rows,
+    reading,
+    choosePreset,
     batchError,
     statusMsg,
     statusError,

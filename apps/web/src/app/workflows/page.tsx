@@ -21,10 +21,12 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
+import { BatchResults } from '@/components/batch-results';
+import { imagePresets } from '@/lib/batch-runner';
 import { ParameterPanel } from '@/components/parameter-panel';
 import { useWorkflowBatch } from '@/hooks/use-workflow-batch';
 import { getCloudApiBase, isCloudApiConfigured } from '@/lib/cloud-client';
-import { detectNativeRuntime, shareOrDownloadArtifact } from '@/lib/native-bridge';
+import { detectNativeRuntime } from '@/lib/native-bridge';
 import { formatDomainLabel } from '@/lib/ui-a11y';
 
 export default function WorkflowsPage() {
@@ -44,6 +46,7 @@ export default function WorkflowsPage() {
     batchRunning,
     batchProgress,
     batchOutputs,
+    choosePreset, rows, reading,
     batchError,
     statusMsg,
     statusError,
@@ -142,24 +145,46 @@ export default function WorkflowsPage() {
   };
 
   return (
-    <div className="min-w-0 space-y-8">
-      <div className="flex flex-col gap-3 border-b pb-5 sm:flex-row sm:items-end sm:justify-between" style={{ borderColor: 'var(--border)' }}>
+    <div className="workflows min-w-0 space-y-6">
+      <div className="workflows-title" style={{ borderColor: 'var(--border)' }}>
         <div className="min-w-0 space-y-1.5">
-          <Link href="/" className="inline-flex min-h-[36px] items-center gap-1.5 py-1 text-xs font-medium hover:underline" style={{ color: 'var(--ink-muted)' }}>
+          <Link href="/" className="kicker inline-flex min-h-[36px] items-center gap-1.5 py-1 text-xs font-medium hover:underline">
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
             <span>All tools</span>
           </Link>
-          <h1 className="font-display text-2xl font-semibold sm:text-3xl">Workflows & Batch Automation</h1>
-          <p className="text-sm" style={{ color: 'var(--ink-secondary)' }}>
-            Chain tools into reusable workflows and run them across a batch of files in one click.
+          <h1 className="font-display text-2xl font-semibold sm:text-3xl">Workflows</h1>
+          <p className="text-sm">
+            Set up a job once. Reuse it with fresh files whenever you need it.
           </p>
         </div>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-[280px_minmax(0,1fr)]">
-        <aside className="min-w-0 space-y-4">
+      <section className="preset-area">
+        <h2 className="mb-3 font-display text-base font-semibold">Start with an image preset</h2>
+        <div className="grid gap-3 sm:grid-cols-3">
+          {(Object.keys(imagePresets) as Array<keyof typeof imagePresets>).map(key => (
+            <button key={key} type="button" disabled={batchRunning} aria-pressed={draftSteps.length === 1 && draftSteps[0]?.toolId === 'image-resize'
+                && draftSteps[0]?.params?.preset === imagePresets[key].preset
+                && draftSteps[0]?.params?.quality === imagePresets[key].quality
+                && draftSteps[0]?.params?.targetFormat === imagePresets[key].targetFormat}
+              onClick={() => {
+                choosePreset(key);
+                document.getElementById('recipe-editor')?.scrollIntoView({ block: 'start' });
+              }}
+              className="preset-button" data-preset={key}>
+              <span className="preset-art" aria-hidden />
+              <span>
+                <strong>{imagePresets[key].name}</strong>
+                <span className="block text-xs">{imagePresets[key].preset}px max · {imagePresets[key].targetFormat.toUpperCase()}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </section>
+      <div className="grid gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
+        <fieldset disabled={batchRunning} className="min-w-0 space-y-4">
           <div className="flex items-center justify-between">
-            <h2 className="font-display text-sm font-semibold">Saved Workflows ({recipes.length})</h2>
+            <h2 className="font-display text-sm font-semibold">Saved ({recipes.length})</h2>
             <button
               type="button"
               data-testid="new-workflow-btn"
@@ -175,7 +200,7 @@ export default function WorkflowsPage() {
           <div className="space-y-2" data-testid="workflow-recipe-list">
             {recipes.length === 0 ? (
               <p className="rounded-md border p-4 text-xs" style={{ borderColor: 'var(--border)', color: 'var(--ink-muted)', backgroundColor: 'var(--bg-surface)' }}>
-                No saved workflows yet. Create one here or click Save as Workflow after editing a file.
+                Save your settings for next time. Files stay out of your saved workflow.
               </p>
             ) : (
               recipes.map((r) => {
@@ -245,14 +270,14 @@ export default function WorkflowsPage() {
               <span>Export</span>
             </button>
           </div>
-        </aside>
+        </fieldset>
 
         <div className="min-w-0 space-y-6">
-          <section className="min-w-0 space-y-4 rounded-lg border p-4 sm:p-5" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+          <fieldset id="recipe-editor" disabled={batchRunning} className="min-w-0 space-y-4 rounded-lg border p-4 sm:p-5" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <GitMerge className="h-4 w-4" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-                <h2 className="font-display text-base font-semibold">Workflow Steps</h2>
+                <h2 className="font-display text-base font-semibold">Recipe</h2>
               </div>
               <div className="flex items-center gap-2">
                 {supabaseStatus.configured && selectedId && (
@@ -273,7 +298,7 @@ export default function WorkflowsPage() {
                   onClick={() => void handleSave()}
                   className="btn-primary inline-flex min-h-[40px] items-center rounded-md px-3.5 text-xs font-medium sm:min-h-[36px]"
                 >
-                  Save Workflow
+                  Save workflow
                 </button>
               </div>
             </div>
@@ -319,8 +344,14 @@ export default function WorkflowsPage() {
                         <span className="font-medium break-words" style={{ color: 'var(--ink-primary)' }}>
                           {step.label || step.toolId}
                         </span>
+                        {step.toolId === 'image-resize' && (
+                          <span className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+                            {/^\d+$/.test(String(step.params.preset)) ? `${step.params.preset}px max` : String(step.params.preset)}
+                            {' · '}{String(step.params.targetFormat).toUpperCase()} · {String(step.params.quality)}%
+                          </span>
+                        )}
                       </div>
-                      <div className="flex items-center gap-1">
+                      <div className="step-tools">
                         {hasParams && (
                           <button
                             type="button"
@@ -424,13 +455,14 @@ export default function WorkflowsPage() {
                 {statusMsg}
               </p>
             )}
-          </section>
+          </fieldset>
 
-          <section className="space-y-4 rounded-lg border p-5" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+          <section className="min-w-0 space-y-4 rounded-lg border p-4 sm:p-5" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-display text-base font-semibold">Batch Run</h2>
+              <h2 className="font-display text-base font-semibold">Batch</h2>
               <input
                 ref={fileInputRef}
+                disabled={batchRunning || reading}
                 type="file"
                 multiple
                 className="sr-only"
@@ -444,6 +476,7 @@ export default function WorkflowsPage() {
               />
               <button
                 type="button"
+                disabled={batchRunning || reading}
                 onClick={() => fileInputRef.current?.click()}
                 className="inline-flex min-h-[40px] items-center gap-1.5 rounded border px-3 text-xs font-medium sm:min-h-[36px]"
                 style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-muted)' }}
@@ -453,28 +486,38 @@ export default function WorkflowsPage() {
               </button>
             </div>
 
+            {reading && <p role="status">Reading files…</p>}
             {batchFiles.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {batchFiles.map((f) => (
-                  <span
-                    key={f.id}
-                    className="inline-flex items-center gap-1 rounded border py-0.5 pl-2.5 pr-1 font-mono text-xs"
-                    style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-muted)' }}
-                  >
-                    <span>{f.name}</span>
-                    <button
-                      type="button"
-                      disabled={batchRunning}
-                      onClick={() => removeBatchFile(f.id)}
-                      className="inline-flex h-9 w-9 items-center justify-center rounded hover:bg-[var(--bg-surface)] disabled:opacity-40 sm:h-7 sm:w-7"
-                      style={{ color: 'var(--ink-muted)' }}
-                      aria-label={`Remove ${f.name}`}
-                    >
-                      <X className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                  </span>
-                ))}
-              </div>
+              <ul className="divide-y divide-[var(--border)]" aria-label="Batch files">
+                {batchFiles.map(file => {
+                  const row = rows[file.id];
+                  return (
+                    <li key={file.id} className="flex flex-wrap items-center gap-x-3 py-1 text-xs">
+                      <span className="min-w-0 flex-1 break-all font-medium">{file.name}</span>
+                      <span className="capitalize" style={{ color: 'var(--ink-secondary)' }}>{row?.state ?? 'Waiting'}</span>
+                      <button type="button" disabled={batchRunning || reading} onClick={() => removeBatchFile(file.id)}
+                        className="grid size-11 place-items-center" aria-label={`Remove ${file.name}`}>
+                        <X size={16} aria-hidden />
+                      </button>
+                      {(row?.state === 'failed' || row?.state === 'cancelled') && (
+                        <div className="flex w-full items-center justify-between gap-3">
+                          <span className="min-w-0 break-words" style={{ color: 'var(--status-danger-ink)' }}>
+                            {row.state === 'failed' ? row.error : 'Processing stopped.'}
+                          </span>
+                          <button type="button" disabled={batchRunning || reading}
+                            onClick={() => void handleRunBatch(file.id)} className="min-h-11 font-semibold underline">Retry</button>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {draftSteps.length > 0 && (
+              <p className="text-xs" style={{ color: 'var(--ink-secondary)' }}>
+                {draftSteps.some(s => defaultRegistry.getById(s.toolId)?.engineTarget === 'cloud-queue')
+                  ? 'This recipe includes a cloud step that uploads files.' : 'Runs locally on this device.'}
+              </p>
             )}
 
             <div className="space-y-2">
@@ -482,12 +525,12 @@ export default function WorkflowsPage() {
                 <button
                   type="button"
                   data-testid="run-batch-workflow-btn"
-                  disabled={batchRunning || batchFiles.length === 0 || draftSteps.length === 0}
+                  disabled={reading || batchRunning || batchFiles.length === 0 || draftSteps.length === 0}
                   onClick={() => void handleRunBatch()}
                   className="btn-primary inline-flex min-h-[44px] items-center gap-2 rounded-md px-4 text-xs font-medium"
                 >
                   <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{batchRunning ? 'Running batch...' : `Run recipe across ${batchFiles.length} file(s)`}</span>
+                  <span>{batchRunning ? 'Running batch...' : `Run on ${batchFiles.length} ${batchFiles.length === 1 ? 'file' : 'files'}`}</span>
                 </button>
 
                 {batchRunning && (
@@ -511,7 +554,7 @@ export default function WorkflowsPage() {
                 <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
                   {draftSteps.length === 0
                     ? 'Add at least one tool step above, then select batch files to run.'
-                    : 'Add one or more batch files to execute this pipeline.'}
+                    : 'Add files to run these steps once per file.'}
                 </p>
               )}
             </div>
@@ -547,24 +590,7 @@ export default function WorkflowsPage() {
               </p>
             )}
 
-            {batchOutputs.length > 0 && (
-              <div className="space-y-2" data-testid="batch-workflow-outputs">
-                {batchOutputs.map((out) => (
-                  <div key={out.id} className="flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-muted)' }}>
-                    <span className="min-w-0 break-all font-mono">{out.filename} ({out.mime})</span>
-                    <button
-                      type="button"
-                      onClick={() => void shareOrDownloadArtifact(out)}
-                      className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded border px-3 font-medium sm:min-h-[34px]"
-                      style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
-                    >
-                      <Download className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-                      <span>Download</span>
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
+            {batchOutputs.length > 0 && <BatchResults outputs={batchOutputs} running={batchRunning} />}
           </section>
 
           <section className="min-w-0 rounded-lg border p-4 sm:p-5" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }} data-testid="optional-ai-panel">

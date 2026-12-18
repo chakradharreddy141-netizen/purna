@@ -19,6 +19,14 @@ flowchart LR
     Workers --> Chain
 ```
 
+## Prepare images for repeat deliveries
+
+1. Open [Workflows](https://purna-phi.vercel.app/workflows#images) or select images on the home page and choose **Resize and compare**.
+2. Start with website images (1600 px WebP), social posts (1080 px JPEG) or thumbnails (640 px WebP). Use **Options** to adjust encoding, size and quality. Save a named workflow to reuse its settings in this browser.
+3. Add your files and run the batch. Open **Compare** to move the divider by touch, mouse or arrow keys. Retry individual failures or download the successful results as a ZIP. Duplicate names receive numbered suffixes.
+
+The image presets run on device. A saved workflow stores the recipe. For a simple conversion, **Pin** remembers a local format pair without retaining a filename or file contents.
+
 ## Core Architecture & Engineering Highlights
 
 At the center of the monorepo, `packages/core` houses the tool registry with honest `Core` and `Beta` stability tiers, binary signature sniffer, weighted shortest-hop router (`ConversionGraph`), edge parameter registry, Zod workflow recipe schemas, sequential step executor (`executeWorkflowSteps`), and a bundled headless CLI (`purna`). Output bytes from any step pass cleanly in memory or through Origin Private File System (OPFS) scratch directories into downstream tools via `<ChainingBar />`, and multi-step chains can be exported as portable JSON recipes or replayed in batch mode on `/workflows` or from a terminal. Architectural rationales are documented in [ADR 001](docs/adr/001-dijkstra-conversion-graph.md), [ADR 002](docs/adr/002-coop-coep-worker-isolation.md), and [ADR 003](docs/adr/003-dual-layer-ephemeral-ttl.md).

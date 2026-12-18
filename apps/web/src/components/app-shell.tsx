@@ -26,7 +26,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           borderColor: 'var(--border)',
         }}
       >
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2.5 px-4 sm:gap-3 sm:px-6">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-2.5 px-4 sm:gap-3 sm:px-6">
           <Link
             href="/"
             className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-md py-1 sm:min-h-[36px]"
@@ -62,7 +62,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               />
             </svg>
             <span
-              className="font-display text-base font-semibold tracking-tight"
+              className="font-display text-lg font-bold tracking-tight"
               style={{ color: 'var(--ink-primary)' }}
             >
               Purna
@@ -136,9 +136,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             </button>
           </div>
         </div>
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 pb-2 text-xs sm:px-6">
+        <div className="privacy-line mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 pb-2 text-xs sm:px-6">
           <span role="status" style={{ color: 'var(--ink-muted)' }}>
-            {localOnly ? 'New conversions stay on this device.' : 'Cloud tools can upload files for processing.'}
+            {localOnly ? 'Local processing enabled' : 'Cloud tools can upload files for processing.'}
           </span>
           <label className="flex min-h-8 shrink-0 cursor-pointer items-center gap-2 font-medium">
             <input type="checkbox" checked={localOnly} onChange={e => setLocalOnly(e.target.checked)} />

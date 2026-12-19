@@ -84,7 +84,7 @@ export function useWorkflowBatch() {
   const [draftDesc, setDraftDesc] = useState('');
   const [draftSteps, setDraftSteps] = useState<WorkflowStep[]>([]);
   const [expandedStepId, setExpandedStepId] = useState<string | null>(null);
-  const [stepToAdd, setStepToAdd] = useState('data-formatter');
+  const [stepToAdd, setStepToAdd] = useState('image-resize');
 
   const [batchFiles, setBatchFiles] = useState<StagedInputItem[]>([]);
   const [batchRunning, setBatchRunning] = useState(false);

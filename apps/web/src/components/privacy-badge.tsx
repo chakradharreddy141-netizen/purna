@@ -1,7 +1,7 @@
 'use client';
 
 import type { PrivacyStatus } from '@purna/core';
-import { Lock, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Cloud, ShieldCheck } from 'lucide-react';
 
 interface PrivacyBadgeProps {
   status: PrivacyStatus;
@@ -10,10 +10,18 @@ interface PrivacyBadgeProps {
 
 export function PrivacyBadge({ status, compact = false }: PrivacyBadgeProps) {
   const isLocal = status.mode === 'local';
+  const isPaused = !isLocal && status.label.toLowerCase().includes('paused');
+  const displayLabel = compact
+    ? isLocal
+      ? 'On device'
+      : isPaused
+        ? 'Needs cloud'
+        : 'Cloud · 60m delete'
+    : status.label;
 
   return (
     <span
-      className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 max-w-full text-xs font-medium"
+      className="inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium"
       style={{
         backgroundColor: isLocal ? 'var(--status-local-bg)' : 'var(--status-cloud-bg)',
         color: isLocal ? 'var(--status-local-ink)' : 'var(--status-cloud-ink)',
@@ -23,10 +31,12 @@ export function PrivacyBadge({ status, compact = false }: PrivacyBadgeProps) {
     >
       {isLocal ? (
         <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      ) : isPaused ? (
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       ) : (
-        <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <Cloud className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       )}
-      <span>{compact && isLocal ? 'Local on device' : status.label}</span>
+      <span>{displayLabel}</span>
     </span>
   );
 }

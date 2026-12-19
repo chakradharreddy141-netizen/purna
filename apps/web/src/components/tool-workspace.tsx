@@ -5,7 +5,7 @@ import {
   type ToolConfig,
   type WorkerInputPayload,
 } from '@purna/core';
-import { AlertTriangle, ArrowLeft, Download, Play, Square } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ArrowRight, Cloud, Download, Play, Square } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -21,8 +21,16 @@ import {
   usePipeStore,
   type StagedInputItem,
 } from '@/lib/pipe-store';
+import { setLocalOnly } from '@/lib/processing-mode';
+import { createSampleFile, type SampleFileKind } from '@/lib/sample-files';
 import { formatMimeChip, handleTabListKeyDown } from '@/lib/ui-a11y';
 import { downloadArtifact } from '@/lib/worker-client';
+
+const LOCAL_ALTERNATIVE_BY_TOOL: Record<string, { id: string; label: string }> = {
+  'pro-image-raw-psd': { id: 'image-convert', label: 'Bulk Image Converter (JPG, PNG, WebP, AVIF)' },
+  'archive-pro-7z': { id: 'archive-create', label: 'Create ZIP Archive' },
+  'pdf-security-pro': { id: 'pdf-compress', label: 'Compress & Optimize PDF' },
+};
 
 const PdfDocumentsStage = dynamic(
   () => import('@/components/stages/pdf-documents-stage').then((m) => m.PdfDocumentsStage),
@@ -162,6 +170,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
     guardrailDecision,
     hasCloudBackend,
     executionRoute,
+    isBlockedByLocalOnly,
     privacyStatus,
     handleRun,
     runPreview,
@@ -189,7 +198,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
   }, []);
 
   const addFiles = useCallback(
-    async (files: FileList | null) => {
+    async (files: FileList | File[] | null) => {
       if (!files || files.length === 0) return;
       try {
         const converted = await Promise.all(
@@ -207,6 +216,18 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
       }
     },
     [tool.inputSlots.max, resetRouteOverrides, setErrorMsg],
+  );
+
+  const handleLoadSample = useCallback(
+    async (kind: SampleFileKind) => {
+      try {
+        const sample = await createSampleFile(kind);
+        await addFiles([sample]);
+      } catch (err) {
+        setErrorMsg((err as Error).message || 'Could not create sample file.');
+      }
+    },
+    [addFiles, setErrorMsg],
   );
 
   const moveItem = (index: number, delta: -1 | 1) => {
@@ -261,7 +282,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
   };
 
   const canRun = useMemo(() => {
-    if (running) return false;
+    if (running || isBlockedByLocalOnly) return false;
     if (isDualSlot) {
       const hasA = Boolean(slotAItem || slotAText.length > 0);
       const hasB = Boolean(slotBItem || slotBText.length > 0);
@@ -273,6 +294,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
     );
   }, [
     running,
+    isBlockedByLocalOnly,
     isDualSlot,
     slotAItem,
     slotAText,
@@ -286,6 +308,9 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
 
   const runBlockedReason = useMemo(() => {
     if (running || canRun) return null;
+    if (isBlockedByLocalOnly) {
+      return 'Turn off Local only above to run this cloud tool.';
+    }
     if (isDualSlot) {
       const hasA = Boolean(slotAItem || slotAText.length > 0);
       const hasB = Boolean(slotBItem || slotBText.length > 0);
@@ -293,7 +318,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
       return !hasA ? 'Add or paste the first input to compare.' : 'Add or paste the second input to compare.';
     }
     if (tool.inputSlots.min > 1) {
-      return `Stage at least ${tool.inputSlots.min} files (${stagedItems.length}/${tool.inputSlots.min} ready).`;
+      return `Add at least ${tool.inputSlots.min} files (${stagedItems.length} of ${tool.inputSlots.min} added).`;
     }
     return tool.supportsRawTextInput
       ? 'Drop a file or paste input text to continue.'
@@ -301,6 +326,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
   }, [
     running,
     canRun,
+    isBlockedByLocalOnly,
     isDualSlot,
     slotAItem,
     slotAText,
@@ -432,6 +458,54 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
         </div>
       </div>
 
+      {isBlockedByLocalOnly && (
+        <div
+          role="status"
+          data-testid="local-only-cloud-callout"
+          className="purna-fade-up flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5"
+          style={{
+            backgroundColor: 'var(--status-cloud-bg)',
+            borderColor: 'var(--border)',
+            color: 'var(--status-cloud-ink)',
+          }}
+        >
+          <div className="space-y-1 text-xs sm:text-sm">
+            <p className="flex items-center gap-2 font-semibold">
+              <Cloud className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>This tool uses encrypted cloud processing</span>
+            </p>
+            <p className="text-xs leading-relaxed opacity-90">
+              Your header switch is set to <strong>Local only</strong>, so Purna will not upload any
+              files. Allow cloud processing (files auto-delete within 60 minutes) or switch to an
+              on-device tool.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setLocalOnly(false)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border px-4 text-xs font-semibold transition-colors"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--ink-primary)',
+              }}
+            >
+              Allow cloud for now
+            </button>
+            {LOCAL_ALTERNATIVE_BY_TOOL[tool.id] && (
+              <Link
+                href={`/tools/${LOCAL_ALTERNATIVE_BY_TOOL[tool.id]!.id}`}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full px-3 text-xs font-medium underline underline-offset-4"
+              >
+                <span>{LOCAL_ALTERNATIVE_BY_TOOL[tool.id]!.label}</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="min-w-0 space-y-6">
           <ToolStagingZone
@@ -447,6 +521,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
             onInputModeChange={handleInputModeChange}
             onRawPasteTextChange={setRawPasteText}
             onAddFiles={addFiles}
+            onLoadSample={isBlockedByLocalOnly ? undefined : handleLoadSample}
             onMoveItem={moveItem}
             onRemoveItem={removeItem}
             onAssignSlotFile={assignSlotFile}
@@ -551,15 +626,12 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
                 aria-valuemax={100}
                 aria-valuenow={progress.percent}
                 aria-label={progress.message || 'Processing progress'}
-                className="h-1.5 w-full overflow-hidden rounded-full"
+                className="h-2 w-full overflow-hidden rounded-full"
                 style={{ backgroundColor: 'var(--bg-muted)' }}
               >
                 <div
-                  className="h-full transition-all"
-                  style={{
-                    width: `${progress.percent}%`,
-                    backgroundColor: 'var(--accent)',
-                  }}
+                  className="purna-shimmer-bar h-full transition-all"
+                  style={{ width: `${Math.max(8, progress.percent)}%` }}
                 />
               </div>
             </div>
@@ -618,12 +690,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
 
         <aside className="lg:sticky lg:top-20 lg:self-start">
           <div
-            className="space-y-5 rounded-lg border p-5"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border)',
-              boxShadow: 'var(--shadow-subtle)',
-            }}
+            className="purna-card space-y-5 p-5"
           >
             <div className="flex items-center justify-between gap-2 border-b pb-3" style={{ borderColor: 'var(--border)' }}>
               <h2 className="font-display text-sm font-semibold">Options</h2>
@@ -635,10 +702,10 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
                     onChange={(e) => setLivePreviewEnabled(e.target.checked)}
                     className="h-3.5 w-3.5 rounded accent-[var(--accent)]"
                   />
-                  <span>Live preview</span>
+                  <span>Auto-preview</span>
                 </label>
               ) : (
-                <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                <span className="text-xs" style={{ color: 'var(--ink-muted)' }}>
                   {executionRoute === 'cloud' ? 'Cloud' : 'On device'}
                 </span>
               )}
@@ -721,7 +788,7 @@ export function ToolWorkspace({ tool }: ToolWorkspaceProps) {
                     disabled={!canRun}
                     onClick={handlePrimaryAction}
                     title={primaryCtaTitle}
-                    className="btn-primary inline-flex min-h-[44px] w-full min-w-0 max-w-full items-center justify-center gap-2 overflow-hidden rounded-md px-4 text-sm font-medium"
+                    className="btn-primary inline-flex min-h-[46px] w-full min-w-0 max-w-full items-center justify-center gap-2 overflow-hidden rounded-xl px-4 text-sm font-semibold"
                     data-testid="run-tool-button"
                   >
                     {hasFreshOutput ? (

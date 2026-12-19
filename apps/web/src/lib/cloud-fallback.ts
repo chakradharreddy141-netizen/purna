@@ -17,6 +17,28 @@ export interface CloudWithFallbackResult extends WorkerToolResult {
   fallbackNotice?: string;
 }
 
+/**
+ * Return true when a cloud-queue tool provides a built-in local WebAssembly/Worker
+ * fallback so it can still execute safely while "Local only" is enabled.
+ */
+export function supportsBrowserFallbackInLocalMode(
+  toolId: string,
+  params: Record<string, unknown> = {},
+): boolean {
+  if (
+    toolId === 'pdf-to-office-pro' ||
+    toolId === 'office-to-pdf-pro' ||
+    toolId === 'tabular-polars-pro' ||
+    toolId === 'ebook-convert-calibre'
+  ) {
+    return true;
+  }
+  if (toolId === 'pdf-security-pro') {
+    return params.action === 'optimize';
+  }
+  return false;
+}
+
 const UTF8 = new TextEncoder();
 const DECODER = new TextDecoder('utf-8', { fatal: false });
 

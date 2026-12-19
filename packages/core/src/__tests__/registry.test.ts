@@ -54,6 +54,10 @@ describe('PluginRegistry & ToolConfig Zod validation', () => {
 
     const chainFromPatch = registry.findDownstreamChainingTools('text/x-patch', 'text-diff');
     expect(chainFromPatch.map((t) => t.id)).toContain('checksum-verifier');
+
+    const pngCompatible = registry.findCompatibleForMimes(['image/png']);
+    expect(pngCompatible[0]?.domain).toBe('images');
+    expect(['image-convert', 'image-resize']).toContain(pngCompatible[0]?.id);
   });
 
   it('searches by natural intent keywords and resolves privacy indicators', () => {

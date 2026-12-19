@@ -144,6 +144,8 @@ interface PipeContextValue {
   toggleTheme: () => void;
   commandOpen: boolean;
   setCommandOpen: (open: boolean) => void;
+  activeHomeFiles: StagedInputItem[];
+  setActiveHomeFiles: (items: StagedInputItem[]) => void;
   pipeNonce: number;
   stageForTool: (toolId: string, items: StagedInputItem[]) => void;
   peekStagedForTool: (toolId: string) => StagedInputItem[] | null;
@@ -222,6 +224,7 @@ export function PipeProvider({ children }: { children: ReactNode }) {
     () => EMPTY_RECENT,
   );
   const [commandOpen, setCommandOpen] = useState(false);
+  const [activeHomeFiles, setActiveHomeFiles] = useState<StagedInputItem[]>([]);
   const [pipeNonce, setPipeNonce] = useState(0);
   const [sessionChain, setSessionChain] = useState<RecordedChainStep[]>([]);
   const pendingByToolRef = useRef<Map<string, StagedInputItem[]>>(new Map());
@@ -288,6 +291,8 @@ export function PipeProvider({ children }: { children: ReactNode }) {
       toggleTheme,
       commandOpen,
       setCommandOpen,
+      activeHomeFiles,
+      setActiveHomeFiles,
       pipeNonce,
       stageForTool,
       peekStagedForTool,
@@ -302,6 +307,7 @@ export function PipeProvider({ children }: { children: ReactNode }) {
       theme,
       toggleTheme,
       commandOpen,
+      activeHomeFiles,
       pipeNonce,
       stageForTool,
       peekStagedForTool,

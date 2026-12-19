@@ -1,6 +1,7 @@
 'use client';
 
 import type { ImagePreviewData } from '@purna/core';
+import { Columns2, Eye, SplitSquareHorizontal } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { formatBytes } from '@/lib/worker-client';
 
@@ -8,6 +9,8 @@ function bytesToDataUrl(bytes: ArrayBuffer | undefined, mime: string | undefined
   if (!bytes || !mime) return null;
   return URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: mime }));
 }
+
+type CompareMode = 'split' | 'side' | 'result';
 
 export function ImageComparePreview({
   data,
@@ -19,6 +22,7 @@ export function ImageComparePreview({
   outputMime: string;
 }) {
   const [splitPct, setSplitPct] = useState(50);
+  const [mode, setMode] = useState<CompareMode>('split');
   const [urls, setUrls] = useState<{ outUrl: string | null; origUrl: string | null }>({
     outUrl: null,
     origUrl: null,
@@ -47,78 +51,172 @@ export function ImageComparePreview({
 
   return (
     <div
-      className="overflow-hidden rounded-lg border"
+      className="overflow-hidden rounded-2xl border"
       style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
     >
       <div
-        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 text-xs"
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 text-xs"
         style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-muted)' }}
       >
-        <span className="font-medium" style={{ color: 'var(--ink-secondary)' }}>
-          {isSingleImageOutput ? 'Image comparison' : 'Processed preview'}
+        <span className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+          {isSingleImageOutput ? 'Before & after preview' : 'Processed preview'}
         </span>
-        <span className="font-mono tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-          {data.items.length} {data.items.length === 1 ? 'image' : 'images'}
-        </span>
+        {urls.outUrl && urls.origUrl ? (
+          <div
+            role="radiogroup"
+            aria-label="Preview layout"
+            className="inline-flex items-center gap-1 rounded-full border p-0.5"
+            style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
+          >
+            {(
+              [
+                { id: 'split', label: 'Slider', Icon: SplitSquareHorizontal },
+                { id: 'side', label: 'Side by side', Icon: Columns2 },
+                { id: 'result', label: 'Result', Icon: Eye },
+              ] as const
+            ).map(({ id, label, Icon }) => {
+              const active = mode === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => setMode(id)}
+                  className="inline-flex min-h-[28px] items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-colors"
+                  style={{
+                    backgroundColor: active ? 'var(--accent)' : 'transparent',
+                    color: active ? 'var(--accent-ink)' : 'var(--ink-secondary)',
+                  }}
+                >
+                  <Icon className="h-3 w-3" aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <span className="font-mono tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+            {data.items.length} {data.items.length === 1 ? 'image' : 'images'}
+          </span>
+        )}
       </div>
 
       {urls.outUrl && urls.origUrl && (
         <div className="p-4 space-y-3 border-b" style={{ borderColor: 'var(--border)' }}>
-          <div className="flex items-center justify-between text-xs" style={{ color: 'var(--ink-secondary)' }}>
-            <span>Original coverage</span>
-            <span className="font-mono tabular-nums">{splitPct}% split</span>
-          </div>
+          {mode === 'split' && (
+            <>
+              <div
+                className="purna-checkerboard relative mx-auto w-fit max-w-full overflow-hidden rounded-xl border"
+                style={{ borderColor: 'var(--border)' }}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={urls.outUrl}
+                  alt="Processed output"
+                  className="block max-h-[380px] w-auto max-w-full select-none object-contain"
+                />
+                <div
+                  className="pointer-events-none absolute inset-0"
+                  style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={urls.origUrl}
+                    alt="Original input"
+                    className="mx-auto block h-full w-full object-contain"
+                  />
+                </div>
+                <span className="compare-label left-2.5">
+                  Original{first ? ` · ${formatBytes(first.originalByteSize)}` : ''}
+                </span>
+                <span className="compare-label right-2.5">
+                  Result{first ? ` · ${formatBytes(first.outputByteSize)}` : ''}
+                </span>
+                <span className="compare-grip" style={{ left: `${splitPct}%` }} aria-hidden>
+                  ↔
+                </span>
+                <div
+                  className="pointer-events-none absolute inset-y-0 w-0.5"
+                  style={{ left: `${splitPct}%`, backgroundColor: 'var(--accent)' }}
+                />
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={splitPct}
+                  onChange={(e) => setSplitPct(Number(e.target.value))}
+                  aria-label="Before and after comparison slider"
+                  className="compare-range"
+                  aria-valuetext={`${splitPct}% original, ${100 - splitPct}% result`}
+                />
+              </div>
+              <p className="text-center text-xs" style={{ color: 'var(--ink-muted)' }}>
+                Drag the divider or press Left / Right arrow keys to compare quality.
+              </p>
+            </>
+          )}
 
-          <div
-            className="relative mx-auto max-h-[360px] w-full overflow-hidden rounded-md border"
-            style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-canvas)' }}
-          >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={urls.outUrl}
-              alt="Processed output"
-              className="mx-auto block max-h-[360px] w-full object-contain"
-            />
+          {mode === 'side' && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <figure className="space-y-1.5">
+                <div
+                  className="purna-checkerboard overflow-hidden rounded-xl border p-2"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={urls.origUrl}
+                    alt="Original input"
+                    className="mx-auto block max-h-[280px] w-full object-contain"
+                  />
+                </div>
+                <figcaption className="text-center text-xs" style={{ color: 'var(--ink-muted)' }}>
+                  Original{first ? ` · ${formatBytes(first.originalByteSize)}` : ''}
+                </figcaption>
+              </figure>
+              <figure className="space-y-1.5">
+                <div
+                  className="purna-checkerboard overflow-hidden rounded-xl border p-2"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={urls.outUrl}
+                    alt="Processed output"
+                    className="mx-auto block max-h-[280px] w-full object-contain"
+                  />
+                </div>
+                <figcaption className="text-center text-xs font-medium" style={{ color: 'var(--ink-primary)' }}>
+                  Result{first ? ` · ${formatBytes(first.outputByteSize)}` : ''}
+                </figcaption>
+              </figure>
+            </div>
+          )}
+
+          {mode === 'result' && (
             <div
-              className="pointer-events-none absolute inset-0"
-              style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
+              className="purna-checkerboard overflow-hidden rounded-xl border p-2"
+              style={{ borderColor: 'var(--border)' }}
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src={urls.origUrl}
-                alt="Original input"
-                className="mx-auto block h-full w-full object-contain"
+                src={urls.outUrl}
+                alt="Processed output"
+                className="mx-auto block max-h-[380px] w-full object-contain"
               />
             </div>
-            <span className="compare-label left-2">Original</span>
-            <span className="compare-label right-2">Result</span>
-            <span className="compare-grip" style={{ left: `${splitPct}%` }} aria-hidden>↔</span>
-            <div
-              className="pointer-events-none absolute inset-y-0 w-0.5"
-              style={{ left: `${splitPct}%`, backgroundColor: 'var(--accent)' }}
-            />
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={splitPct}
-              onChange={(e) => setSplitPct(Number(e.target.value))}
-              aria-label="Before and after comparison slider"
-              className="compare-range"
-              aria-valuetext={`${splitPct}% original, ${100 - splitPct}% result`}
-            />
-          </div>
-          <p className="text-center text-xs" style={{ color: 'var(--ink-muted)' }}>Drag the divider or use the arrow keys.</p>
+          )}
         </div>
       )}
 
       {urls.outUrl && !urls.origUrl && (
-        <div className="p-4 border-b" style={{ borderColor: 'var(--border)' }}>
+        <div className="purna-checkerboard p-4 border-b" style={{ borderColor: 'var(--border)' }}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={urls.outUrl}
             alt={first?.filename ?? 'Rendered output'}
-            className="mx-auto block max-h-[360px] rounded border object-contain"
+            className="mx-auto block max-h-[360px] rounded-xl border object-contain"
             style={{ borderColor: 'var(--border)' }}
           />
         </div>
@@ -141,15 +239,24 @@ export function ImageComparePreview({
                 <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums" style={{ color: 'var(--ink-muted)' }}>
                   {item.width > 0 && (
                     <span>
-                      {item.originalWidth ? `${item.originalWidth}x${item.originalHeight} -> ` : ''}
-                      {item.width}x{item.height}
+                      {item.originalWidth &&
+                      (item.originalWidth !== item.width || item.originalHeight !== item.height)
+                        ? `${item.originalWidth}×${item.originalHeight} → `
+                        : ''}
+                      {item.width}×{item.height}
                     </span>
                   )}
                   <span>
-                    {formatBytes(item.originalByteSize)} -&gt; {formatBytes(item.outputByteSize)}
+                    {formatBytes(item.originalByteSize)} → {formatBytes(item.outputByteSize)}
                   </span>
-                  <span style={{ color: delta <= 0 ? 'var(--status-local-ink)' : 'var(--ink-secondary)' }}>
-                    ({delta > 0 ? `+${delta}%` : `${delta}%`})
+                  <span
+                    className="rounded-full px-2 py-0.5 font-semibold"
+                    style={{
+                      backgroundColor: delta <= 0 ? 'var(--status-local-bg)' : 'var(--bg-muted)',
+                      color: delta <= 0 ? 'var(--status-local-ink)' : 'var(--ink-secondary)',
+                    }}
+                  >
+                    {delta > 0 ? `+${delta}%` : `${delta}%`}
                   </span>
                 </div>
               </div>

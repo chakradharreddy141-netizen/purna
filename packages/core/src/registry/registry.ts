@@ -1,4 +1,4 @@
-import { ToolConfigSchema, type ToolConfig, type ToolDomain } from './schema';
+import { resolveToolTier, ToolConfigSchema, type ToolConfig, type ToolDomain } from './schema';
 
 export function isMimeAccepted(acceptedInputs: string[], mime: string): boolean {
   const normalized = mime.toLowerCase().trim();
@@ -14,6 +14,74 @@ export function isMimeAccepted(acceptedInputs: string[], mime: string): boolean 
   });
 }
 
+export function inferNaturalDomainForMime(mime: string): ToolDomain | null {
+  const m = mime.toLowerCase().trim();
+  if (m.startsWith('image/')) return 'images';
+  if (m === 'application/pdf') return 'pdf';
+  if (m.startsWith('audio/')) return 'audio';
+  if (m.startsWith('video/')) return 'video';
+  if (
+    m.startsWith('font/') ||
+    m.includes('font') ||
+    m === 'application/vnd.ms-opentype'
+  ) {
+    return 'fonts';
+  }
+  if (
+    m === 'application/epub+zip' ||
+    m === 'application/x-mobipocket-ebook' ||
+    m === 'application/x-cbz' ||
+    m === 'application/vnd.amazon.ebook'
+  ) {
+    return 'ebooks';
+  }
+  if (
+    m === 'text/csv' ||
+    m === 'text/tab-separated-values' ||
+    m === 'application/vnd.apache.parquet' ||
+    m === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+    m === 'application/vnd.ms-excel'
+  ) {
+    return 'spreadsheets';
+  }
+  if (
+    m === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    m === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
+    m === 'application/vnd.oasis.opendocument.text' ||
+    m === 'application/rtf' ||
+    m === 'text/markdown' ||
+    m === 'message/rfc822' ||
+    m === 'text/calendar'
+  ) {
+    return 'docs';
+  }
+  if (
+    m === 'application/zip' ||
+    m === 'application/gzip' ||
+    m === 'application/x-tar' ||
+    m === 'application/x-7z-compressed' ||
+    m === 'application/vnd.rar'
+  ) {
+    return 'archives';
+  }
+  if (
+    m === 'application/json' ||
+    m === 'application/har+json' ||
+    m === 'text/yaml' ||
+    m === 'application/x-yaml' ||
+    m === 'application/xml' ||
+    m === 'text/xml' ||
+    m === 'application/toml' ||
+    m === 'text/plain'
+  ) {
+    return 'dev-text';
+  }
+  if (m === 'application/x-subrip' || m === 'text/vtt') {
+    return 'ai';
+  }
+  return null;
+}
+
 function specificityRank(tool: ToolConfig, mimes: string[]): number {
   const wildcardOnly = tool.acceptedInputs.every((p) => p.trim() === '*/*');
   if (wildcardOnly) return 2;
@@ -21,6 +89,40 @@ function specificityRank(tool: ToolConfig, mimes: string[]): number {
     tool.acceptedInputs.some((p) => p.toLowerCase().trim() === m.toLowerCase().trim()),
   );
   return exactHit ? 0 : 1;
+}
+
+function domainAffinityRank(tool: ToolConfig, mimes: string[]): number {
+  const inferred = mimes.map(inferNaturalDomainForMime);
+  const primaryDomain = inferred[0];
+  if (!primaryDomain) return 1;
+  const allSameDomain = inferred.every((d) => d === primaryDomain);
+  if (allSameDomain && tool.domain === primaryDomain) return 0;
+  if (inferred.includes(tool.domain)) return 1;
+  return 2;
+}
+
+function compareToolRelevance(a: ToolConfig, b: ToolConfig, mimes: string[]): number {
+  const aExactSlot = mimes.length >= a.inputSlots.min ? 0 : 1;
+  const bExactSlot = mimes.length >= b.inputSlots.min ? 0 : 1;
+  if (aExactSlot !== bExactSlot) return aExactSlot - bExactSlot;
+
+  const aDomain = domainAffinityRank(a, mimes);
+  const bDomain = domainAffinityRank(b, mimes);
+  if (aDomain !== bDomain) return aDomain - bDomain;
+
+  const aSpec = specificityRank(a, mimes);
+  const bSpec = specificityRank(b, mimes);
+  if (aSpec !== bSpec) return aSpec - bSpec;
+
+  const aLocal = a.engineTarget === 'cloud-queue' ? 1 : 0;
+  const bLocal = b.engineTarget === 'cloud-queue' ? 1 : 0;
+  if (aLocal !== bLocal) return aLocal - bLocal;
+
+  const aTier = resolveToolTier(a) === 'core' ? 0 : 1;
+  const bTier = resolveToolTier(b) === 'core' ? 0 : 1;
+  if (aTier !== bTier) return aTier - bTier;
+
+  return 0;
 }
 
 export class PluginRegistry {
@@ -55,12 +157,7 @@ export class PluginRegistry {
           mimes.length <= tool.inputSlots.max &&
           mimes.every((mime) => isMimeAccepted(tool.acceptedInputs, mime)),
       )
-      .sort((a, b) => {
-        const aExactSlot = mimes.length >= a.inputSlots.min ? 0 : 1;
-        const bExactSlot = mimes.length >= b.inputSlots.min ? 0 : 1;
-        if (aExactSlot !== bExactSlot) return aExactSlot - bExactSlot;
-        return specificityRank(a, mimes) - specificityRank(b, mimes);
-      });
+      .sort((a, b) => compareToolRelevance(a, b, mimes));
   }
 
   findDownstreamChainingTools(outputMime: string, currentToolId?: string): ToolConfig[] {
@@ -69,7 +166,7 @@ export class PluginRegistry {
         if (!isMimeAccepted(tool.acceptedInputs, outputMime)) return false;
         return tool.id !== currentToolId || tool.id === 'data-formatter';
       })
-      .sort((a, b) => specificityRank(a, [outputMime]) - specificityRank(b, [outputMime]));
+      .sort((a, b) => compareToolRelevance(a, b, [outputMime]));
   }
 
   search(query: string): ToolConfig[] {

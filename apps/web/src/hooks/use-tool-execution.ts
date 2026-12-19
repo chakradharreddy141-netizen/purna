@@ -16,7 +16,10 @@ import {
 } from '@purna/core';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cancelCloudToolJob } from '@/lib/cloud-client';
-import { runCloudJobWithFallback } from '@/lib/cloud-fallback';
+import {
+  runCloudJobWithFallback,
+  supportsBrowserFallbackInLocalMode,
+} from '@/lib/cloud-fallback';
 import {
   cancelLocalToolJob,
   downloadArtifact,
@@ -184,10 +187,20 @@ export function useToolExecution({
     ],
   );
 
+  const canFallbackLocally = useMemo(
+    () => supportsBrowserFallbackInLocalMode(tool.id, params),
+    [tool.id, params],
+  );
+
+  const isBlockedByLocalOnly =
+    localOnly && executionRoute === 'cloud' && !canFallbackLocally;
+
   const privacyStatus = useMemo(
     () =>
       localOnly && executionRoute === 'cloud'
-        ? { mode: 'local' as const, label: 'Local only - requires a browser alternative' }
+        ? canFallbackLocally
+          ? { mode: 'local' as const, label: 'Runs on device (Local only)' }
+          : { mode: 'cloud' as const, label: 'Paused while Local only is on' }
         : resolveWorkspacePrivacyStatus({
         tool,
         executionRoute,
@@ -200,6 +213,7 @@ export function useToolExecution({
       tool,
       localOnly,
       executionRoute,
+      canFallbackLocally,
       forceLocalOverride,
       guardrailDecision.canOverrideLocally,
       totalBytes,
@@ -407,6 +421,7 @@ export function useToolExecution({
     guardrailDecision,
     hasCloudBackend,
     executionRoute,
+    isBlockedByLocalOnly,
     privacyStatus,
     handleRun,
     runPreview,

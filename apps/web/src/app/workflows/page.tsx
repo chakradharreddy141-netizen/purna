@@ -14,20 +14,24 @@ import {
   Play,
   Plus,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BatchResults } from '@/components/batch-results';
+import { FilePreviewThumb } from '@/components/file-preview-thumb';
 import { imagePresets } from '@/lib/batch-runner';
 import { ParameterPanel } from '@/components/parameter-panel';
 import { useWorkflowBatch } from '@/hooks/use-workflow-batch';
 import { getCloudApiBase, isCloudApiConfigured } from '@/lib/cloud-client';
 import { detectNativeRuntime } from '@/lib/native-bridge';
-import { formatDomainLabel } from '@/lib/ui-a11y';
+import { useLocalOnly } from '@/lib/processing-mode';
+import { createSampleFile } from '@/lib/sample-files';
+import { formatDomainLabel, useDropZoneDrag } from '@/lib/ui-a11y';
 
 export default function WorkflowsPage() {
   const {
@@ -75,19 +79,49 @@ export default function WorkflowsPage() {
   const [aiOutputText, setAiOutputText] = useState('');
   const [aiError, setAiError] = useState<string | null>(null);
   const [cloudPanelOpen, setCloudPanelOpen] = useState(false);
+  const localOnly = useLocalOnly();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  const onDropBatchFiles = useCallback(
+    (files: FileList | null) => {
+      if (!batchRunning && !reading && files && files.length > 0) {
+        void handleAddBatchFiles(files);
+      }
+    },
+    [batchRunning, reading, handleAddBatchFiles],
+  );
+  const {
+    dragging: batchDragging,
+    onDragEnter: onBatchDragEnter,
+    onDragOver: onBatchDragOver,
+    onDragLeave: onBatchDragLeave,
+    onDrop: onBatchDrop,
+  } = useDropZoneDrag(onDropBatchFiles);
+
+  const handleLoadSampleBatch = async () => {
+    if (batchRunning || reading) return;
+    if (draftSteps.length === 0) {
+      choosePreset('web');
+    }
+    const sample = await createSampleFile('photo');
+    const dt = new DataTransfer();
+    dt.items.add(sample);
+    await handleAddBatchFiles(dt.files);
+  };
 
   useEffect(() => {
     let active = true;
     void detectNativeRuntime().catch(() => {});
     void (async () => {
-      if (!isCloudApiConfigured()) {
+      if (localOnly || !isCloudApiConfigured()) {
         if (active) {
           setAiStatus({
             configured: false,
-            hint: 'Cloud AI API is optional and offline in pure-local mode; local Tesseract OCR & IndexedDB Workflows remain active.',
+            hint: localOnly
+              ? 'Local only is active — zero server requests are made. Browser OCR and local workflows work offline.'
+              : 'Optional Cloud AI server is not connected. Browser OCR and local workflows work on this device.',
           });
         }
         return;
@@ -104,7 +138,7 @@ export default function WorkflowsPage() {
         } else {
           setAiStatus({
             configured: false,
-            hint: 'Cloud AI API not running; local Tesseract OCR & IndexedDB Workflows remain active.',
+            hint: 'Optional Cloud AI server is offline. Browser OCR and local workflows remain ready.',
           });
         }
       } catch {
@@ -118,7 +152,7 @@ export default function WorkflowsPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [localOnly]);
 
   const handleRunAiDocument = async () => {
     if (!aiInputText.trim()) return;
@@ -160,7 +194,23 @@ export default function WorkflowsPage() {
       </div>
 
       <section className="preset-area">
-        <h2 className="mb-3 font-display text-base font-semibold">Start with an image preset</h2>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-base font-semibold">1. Pick a quick image preset (or build custom steps below)</h2>
+          <button
+            type="button"
+            disabled={batchRunning || reading}
+            onClick={() => void handleLoadSampleBatch()}
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors hover:border-[var(--accent)]"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border)',
+              color: 'var(--ink-secondary)',
+            }}
+          >
+            <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+            <span>Try with sample photo</span>
+          </button>
+        </div>
         <div className="grid gap-3 sm:grid-cols-3">
           {(Object.keys(imagePresets) as Array<keyof typeof imagePresets>).map(key => (
             <button key={key} type="button" disabled={batchRunning} aria-pressed={draftSteps.length === 1 && draftSteps[0]?.toolId === 'image-resize'
@@ -277,7 +327,7 @@ export default function WorkflowsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <GitMerge className="h-4 w-4" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-                <h2 className="font-display text-base font-semibold">Recipe</h2>
+                <h2 className="font-display text-base font-semibold">2. Workflow steps</h2>
               </div>
               <div className="flex items-center gap-2">
                 {supabaseStatus.configured && selectedId && (
@@ -457,9 +507,19 @@ export default function WorkflowsPage() {
             )}
           </fieldset>
 
-          <section className="min-w-0 space-y-4 rounded-lg border p-4 sm:p-5" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+          <section
+            onDragEnter={onBatchDragEnter}
+            onDragOver={onBatchDragOver}
+            onDragLeave={onBatchDragLeave}
+            onDrop={onBatchDrop}
+            className="min-w-0 space-y-4 rounded-lg border p-4 transition-colors sm:p-5"
+            style={{
+              backgroundColor: batchDragging ? 'var(--accent-soft)' : 'var(--bg-surface)',
+              borderColor: batchDragging ? 'var(--accent)' : 'var(--border)',
+            }}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-display text-base font-semibold">Batch</h2>
+              <h2 className="font-display text-base font-semibold">3. Run batch files</h2>
               <input
                 ref={fileInputRef}
                 disabled={batchRunning || reading}
@@ -478,21 +538,49 @@ export default function WorkflowsPage() {
                 type="button"
                 disabled={batchRunning || reading}
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded border px-3 text-xs font-medium sm:min-h-[36px]"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-colors hover:border-[var(--accent)] sm:min-h-[36px]"
                 style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-muted)' }}
               >
                 <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Add batch files ({batchFiles.length})</span>
+                <span>{batchFiles.length > 0 ? `Add more (${batchFiles.length})` : 'Choose files'}</span>
               </button>
             </div>
 
             {reading && <p role="status">Reading files…</p>}
+            {batchFiles.length === 0 && !reading && (
+              <div
+                onClick={() => fileInputRef.current?.click()}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    fileInputRef.current?.click();
+                  }
+                }}
+                className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed px-4 py-7 text-center text-xs transition-colors hover:border-[var(--accent)]"
+                style={{
+                  borderColor: batchDragging ? 'var(--accent)' : 'var(--border-strong)',
+                  backgroundColor: 'var(--bg-canvas)',
+                  color: 'var(--ink-secondary)',
+                }}
+              >
+                <FileUp className="h-5 w-5" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                <span className="font-medium" style={{ color: 'var(--ink-primary)' }}>
+                  {batchDragging ? 'Release to add batch files' : 'Drop multiple files here, or click to choose'}
+                </span>
+                <span style={{ color: 'var(--ink-muted)' }}>
+                  Every file runs through your steps above and can be downloaded together as a ZIP.
+                </span>
+              </div>
+            )}
             {batchFiles.length > 0 && (
               <ul className="divide-y divide-[var(--border)]" aria-label="Batch files">
                 {batchFiles.map(file => {
                   const row = rows[file.id];
                   return (
-                    <li key={file.id} className="flex flex-wrap items-center gap-x-3 py-1 text-xs">
+                    <li key={file.id} className="flex flex-wrap items-center gap-x-3 py-2 text-xs">
+                      <FilePreviewThumb item={file} size="sm" />
                       <span className="min-w-0 flex-1 break-all font-medium">{file.name}</span>
                       <span className="capitalize" style={{ color: 'var(--ink-secondary)' }}>{row?.state ?? 'Waiting'}</span>
                       <button type="button" disabled={batchRunning || reading} onClick={() => removeBatchFile(file.id)}
@@ -597,15 +685,15 @@ export default function WorkflowsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Bot className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-                <h2 className="font-display text-sm font-semibold sm:text-base">Optional Cloud AI & Sync</h2>
+                <h2 className="font-display text-sm font-semibold sm:text-base">Optional Cloud Add-ons</h2>
                 <span
-                  className="rounded px-2 py-0.5 font-mono text-[11px]"
+                  className="rounded-full px-2.5 py-0.5 text-xs font-medium"
                   style={{
                     backgroundColor: aiStatus?.configured ? 'var(--status-local-bg)' : 'var(--bg-muted)',
                     color: aiStatus?.configured ? 'var(--status-local-ink)' : 'var(--ink-muted)',
                   }}
                 >
-                  {aiStatus?.configured ? 'Cloud AI Ready' : 'Local-Only Default'}
+                  {aiStatus?.configured ? 'Connected' : localOnly ? 'Off in Local only' : 'Not connected'}
                 </span>
               </div>
 

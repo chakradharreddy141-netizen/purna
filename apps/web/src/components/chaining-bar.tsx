@@ -69,17 +69,17 @@ export function ChainingBar({ artifact, currentToolId }: ChainingBarProps) {
 
   return (
     <div
-      className="flex flex-col gap-3 rounded-lg border p-4"
+      className="flex flex-col gap-3 rounded-2xl border p-4"
       style={{
         backgroundColor: 'var(--bg-muted)',
         borderColor: 'var(--border)',
       }}
       data-testid="chaining-bar"
     >
-      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-2.5">
         <div className="flex items-center gap-2 text-xs font-medium" style={{ color: 'var(--ink-secondary)' }}>
           <GitBranch className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
-          <span>Continue editing with...</span>
+          <span>Next step — send this output directly to another tool</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -88,7 +88,7 @@ export function ChainingBar({ artifact, currentToolId }: ChainingBarProps) {
               key={target.id}
               type="button"
               onClick={() => handlePipe(target.id)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border px-3 text-xs font-medium whitespace-nowrap transition-colors hover:border-[var(--accent)]"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium whitespace-nowrap transition-colors hover:border-[var(--accent)]"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border)',
@@ -103,7 +103,7 @@ export function ChainingBar({ artifact, currentToolId }: ChainingBarProps) {
             <button
               type="button"
               onClick={() => setExpanded((prev) => !prev)}
-              className="inline-flex min-h-[40px] items-center rounded-md border px-3 text-xs font-mono transition-colors hover:border-[var(--border-strong)]"
+              className="inline-flex min-h-[38px] items-center rounded-full border px-3.5 text-xs font-mono transition-colors hover:border-[var(--border-strong)]"
               style={{
                 backgroundColor: 'var(--bg-canvas)',
                 borderColor: 'var(--border)',
@@ -117,7 +117,7 @@ export function ChainingBar({ artifact, currentToolId }: ChainingBarProps) {
             type="button"
             data-testid="save-as-workflow-btn"
             onClick={() => setSavingOpen((v) => !v)}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border px-3 text-xs font-medium whitespace-nowrap transition-colors hover:border-[var(--accent)]"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium whitespace-nowrap transition-colors hover:border-[var(--accent)]"
             style={{
               backgroundColor: 'var(--bg-canvas)',
               borderColor: 'var(--border)',

@@ -26,3 +26,14 @@ it('does not submit cloud jobs in local-only mode', async () => {
   expect(remote).not.toHaveBeenCalled();
   vi.doUnmock('../lib/cloud-client');
 });
+
+it('identifies which cloud-queue tools have safe local browser fallbacks', async () => {
+  const { supportsBrowserFallbackInLocalMode } = await import('../lib/cloud-fallback');
+  expect(supportsBrowserFallbackInLocalMode('pdf-to-office-pro')).toBe(true);
+  expect(supportsBrowserFallbackInLocalMode('office-to-pdf-pro')).toBe(true);
+  expect(supportsBrowserFallbackInLocalMode('tabular-polars-pro')).toBe(true);
+  expect(supportsBrowserFallbackInLocalMode('pdf-security-pro', { action: 'optimize' })).toBe(true);
+  expect(supportsBrowserFallbackInLocalMode('pdf-security-pro', { action: 'encrypt' })).toBe(false);
+  expect(supportsBrowserFallbackInLocalMode('pro-image-raw-psd')).toBe(false);
+  expect(supportsBrowserFallbackInLocalMode('archive-pro-7z')).toBe(false);
+});

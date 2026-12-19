@@ -34,6 +34,8 @@
   --diff-del-ink: #991b1b;
   --shadow-subtle: 0 1px 2px rgba(20, 21, 20, 0.04);
   --shadow-panel: 0 1px 2px rgba(20, 21, 20, 0.04), 0 8px 24px rgba(20, 21, 20, 0.06);
+  --shadow-card: 0 1px 2px rgba(20, 21, 20, 0.04), 0 4px 12px rgba(20, 21, 20, 0.03);
+  --shadow-card-hover: 0 12px 28px -10px rgba(15, 118, 110, 0.16), 0 4px 12px rgba(20, 21, 20, 0.06);
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -65,11 +67,13 @@
   --diff-del-ink: #fca5a5;
   --shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.25);
   --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 32px rgba(0, 0, 0, 0.45);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.32), 0 6px 16px rgba(0, 0, 0, 0.22);
+  --shadow-card-hover: 0 14px 32px -10px rgba(45, 212, 191, 0.16), 0 6px 16px rgba(0, 0, 0, 0.4);
 }
 
 /* Leave room for the sticky navigation and local-only controls on focus. */
 html {
-  scroll-padding-top: 7rem;
+  scroll-padding-top: 5.5rem;
 }
 
 html,
@@ -107,11 +111,22 @@ textarea:focus-visible {
 .btn-primary {
   background-color: var(--accent);
   color: var(--accent-ink);
-  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out);
+  box-shadow: 0 1px 2px rgba(15, 118, 110, 0.18);
+  transition:
+    background-color 160ms var(--ease-out),
+    border-color 160ms var(--ease-out),
+    transform 160ms var(--ease-out),
+    box-shadow 160ms var(--ease-out);
 }
 
 .btn-primary:hover:not(:disabled) {
   background-color: var(--accent-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px -4px rgba(15, 118, 110, 0.28);
+}
+
+.btn-primary:active:not(:disabled) {
+  transform: translateY(0);
 }
 
 .btn-primary:disabled {
@@ -152,4 +167,98 @@ textarea:focus-visible {
 [cmdk-item][data-selected="true"] {
   background-color: var(--bg-muted);
   color: var(--ink-primary);
+}
+
+@keyframes purnaFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes purnaScaleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes purnaShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.purna-fade-up {
+  animation: purnaFadeUp 280ms var(--ease-out) both;
+}
+
+.purna-scale-in {
+  animation: purnaScaleIn 200ms var(--ease-out) both;
+}
+
+.purna-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-card);
+  transition:
+    transform 220ms var(--ease-out),
+    border-color 180ms var(--ease-out),
+    box-shadow 220ms var(--ease-out),
+    background-color 180ms var(--ease-out);
+}
+
+.purna-card-interactive:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.purna-shimmer-bar {
+  background-image: linear-gradient(
+    90deg,
+    var(--accent) 0%,
+    color-mix(in srgb, var(--accent) 65%, white) 50%,
+    var(--accent) 100%
+  );
+  background-size: 200% 100%;
+  animation: purnaShimmer 1.6s linear infinite;
+}
+
+.purna-checkerboard {
+  background-color: var(--bg-canvas);
+  background-image:
+    linear-gradient(45deg, var(--bg-muted) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--bg-muted) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--bg-muted) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--bg-muted) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .purna-fade-up,
+  .purna-scale-in,
+  .purna-shimmer-bar {
+    animation: none !important;
+  }
+  .purna-card,
+  .purna-card-interactive:hover,
+  .btn-primary,
+  .btn-primary:hover:not(:disabled) {
+    transition: none !important;
+    transform: none !important;
+  }
 }

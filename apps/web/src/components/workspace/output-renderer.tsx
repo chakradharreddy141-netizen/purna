@@ -1,7 +1,7 @@
 'use client';
 
 import type { WorkerOutputArtifact } from '@purna/core';
-import { Download } from 'lucide-react';
+import { CheckCircle2, Download, Sparkles } from 'lucide-react';
 import { ChainingBar } from '@/components/chaining-bar';
 import { ArchivePreview } from '@/components/outputs/archive-preview';
 import { CodePreview } from '@/components/outputs/code-preview';
@@ -31,21 +31,23 @@ export function OutputRenderer({
   onSelectiveArchiveExtract,
 }: OutputRendererProps) {
   if (outputs.length === 0) return null;
-  void durationMs;
 
   return (
-    <section className="space-y-6" data-testid="workspace-output">
+    <section className="purna-fade-up space-y-6" data-testid="workspace-output">
       {outputs.map((artifact) => {
         const formatChip = formatMimeChip(artifact.mime);
         const exportLabel = formatChip ? `Export ${formatChip}` : 'Export file';
 
         return (
-          <div key={artifact.id} className="space-y-3">
+          <div key={artifact.id} className="space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-1 flex flex-wrap items-center gap-2">
-                <h2 className="font-display text-base font-semibold shrink-0">Live result</h2>
+                <span className="inline-flex items-center gap-1.5 font-display text-base font-semibold shrink-0">
+                  <CheckCircle2 className="h-4 w-4" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                  <span>Result</span>
+                </span>
                 <span
-                  className="max-w-full truncate rounded px-2 py-0.5 font-mono text-xs"
+                  className="max-w-full truncate rounded-md px-2 py-0.5 font-mono text-xs"
                   style={{
                     backgroundColor: 'var(--bg-muted)',
                     color: 'var(--ink-secondary)',
@@ -54,9 +56,18 @@ export function OutputRenderer({
                 >
                   {artifact.filename}
                 </span>
+                {durationMs !== null && !previewUpdating && (
+                  <span className="font-mono text-xs tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+                    · {durationMs < 1000 ? `${durationMs} ms` : `${(durationMs / 1000).toFixed(1)} s`}
+                  </span>
+                )}
                 {previewUpdating && (
-                  <span className="text-xs shrink-0" style={{ color: 'var(--accent)' }}>
-                    Updating...
+                  <span
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium"
+                    style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                  >
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    Updating preview…
                   </span>
                 )}
               </div>
@@ -65,7 +76,7 @@ export function OutputRenderer({
                 type="button"
                 onClick={() => downloadArtifact(artifact)}
                 title={`Download ${artifact.filename}`}
-                className="btn-primary inline-flex min-h-[40px] max-w-full min-w-0 shrink-0 items-center gap-2 overflow-hidden rounded-md px-4 text-xs font-medium"
+                className="btn-primary inline-flex min-h-[42px] max-w-full min-w-0 shrink-0 items-center gap-2 overflow-hidden rounded-xl px-4 text-xs font-semibold"
                 data-testid="export-output-button"
               >
                 <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
